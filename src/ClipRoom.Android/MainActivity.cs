@@ -52,7 +52,6 @@ public class MainActivity : Activity
     LinearLayout updateCard = null!;
     TextView updateTitle = null!, updateNote = null!, versionText = null!;
     Button installUpdate = null!, checkUpdate = null!;
-    bool installing;
 
     EditText deviceName = null!;
     TextView localAddress = null!;
@@ -436,19 +435,10 @@ public class MainActivity : Activity
         checkUpdate.Enabled = true;
     }
 
-    async void Install()
+    /// <summary>The browser downloads it. Android then only accepts it with the same signature as this app.</summary>
+    void Install()
     {
-        if (installing || session.Newer is not { } update) return;
-        installing = true;
-        installUpdate.Enabled = false;
-        try
-        {
-            await Hub.InstallAsync(this, update, percent => main.Post(() => updateNote.Text = $"받는 중 {percent}%"));
-            updateNote.Text = "Android 안내에 따라 설치해 주세요.";
-        }
-        catch (Exception e) { updateNote.Text = $"업데이트하지 못했습니다: {e.Message}"; }
-        installUpdate.Enabled = true;
-        installing = false;
+        if (session.Newer is { } update) Open(new Intent(Intent.ActionView, Uri.Parse(Updater.Page(update))));
     }
 
     void Find()
@@ -494,8 +484,8 @@ public class MainActivity : Activity
         Item(Resource.Drawable.ic_copy, "자동 공유", "다른 앱에서 복사하면 바로 보냅니다. 접근성 설정의 “설치된 앱”에서 ClipRoom 자동 공유를 켜세요." + (OperatingSystem.IsAndroidVersionAtLeast(33) ? "" : " Android 12 이하에서는 놓치는 앱이 있습니다."),
             AutoShareService.IsOn(this), () => Open(new Intent(Settings.ActionAccessibilitySettings)));
 #endif
-        Item(Resource.Drawable.ic_phone, "배터리 제한 해제", "화면이 꺼져 있어도 연결을 유지합니다.", BatteryFree,
-            () => Open(BatteryFree ? new Intent(Settings.ActionIgnoreBatteryOptimizationSettings) : new Intent(Settings.ActionRequestIgnoreBatteryOptimizations, Uri.Parse("package:" + PackageName))));
+        Item(Resource.Drawable.ic_phone, "배터리 제한 해제", "화면이 꺼져 있어도 연결을 유지합니다. 앱 정보의 “배터리”에서 “제한 없음”을 고르세요.", BatteryFree,
+            () => Open(new Intent(Settings.ActionApplicationDetailsSettings, Uri.Parse("package:" + PackageName))));
         Item(Resource.Drawable.ic_text, "알림", "알림에서 복사한 것이나 사진을 바로 보냅니다.", NotificationsOn,
             () => Open(new Intent(Settings.ActionAppNotificationSettings).PutExtra(Settings.ExtraAppPackage, PackageName)!));
     }
@@ -524,10 +514,10 @@ public class MainActivity : Activity
         Ui.Show(lobby, !inSettings && room is null);
         Ui.Show(inside, !inSettings && room is not null);
         Ui.Show(updateCard, session.Newer is not null);
-        if (session.Newer is { } update && !installing && updateTitle.Text?.Contains(update.Version.ToString()) != true)
+        if (session.Newer is { } update && updateTitle.Text?.Contains(update.Version.ToString()) != true)
         {
             updateTitle.Text = $"새 버전 {update.Version}이 나왔습니다";
-            updateNote.Text = "방과 설정은 그대로 남습니다.";
+            updateNote.Text = "브라우저에서 받은 파일을 눌러 설치하세요. 방과 설정은 그대로 남습니다.";
         }
         RefreshGuests();
         if (inSettings) FillTodo(allSettings, onlyMissing: false);

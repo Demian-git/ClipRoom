@@ -71,8 +71,9 @@ public sealed class ClipSession : IDisposable
     {
         while (true)
         {
-            try { await CheckForUpdate(updater); } catch { /* offline, or no release yet */ }
-            await Task.Delay(TimeSpan.FromHours(24));
+            var pause = TimeSpan.FromHours(24);
+            try { await CheckForUpdate(updater); } catch { pause = TimeSpan.FromMinutes(15); /* offline, or no release yet */ }
+            await Task.Delay(pause);
         }
     });
 

@@ -87,16 +87,6 @@ static class Hub
 
     public static void Say(string text) => main.Post(() => Toast.MakeText(app, text, ToastLength.Short)!.Show());
 
-    /// <summary>Downloads the new version and hands it to Android, which asks before installing and checks the app's signature.</summary>
-    public static async Task InstallAsync(Activity screen, Update update, Action<int> percent)
-    {
-        var file = new Java.IO.File(Directory.CreateDirectory(System.IO.Path.Combine(app.CacheDir!.AbsolutePath, "update")).FullName, "ClipRoom.apk");
-        await Task.Run(() => Updater.DownloadAsync(update, file.AbsolutePath, percent));
-        screen.StartActivity(new Intent(Intent.ActionView)
-            .SetDataAndType(Files.UriFor(app, file), "application/vnd.android.package-archive")!
-            .AddFlags(ActivityFlags.GrantReadUriPermission));
-    }
-
     // ---- Clipboard ----
 
     /// <summary>Writing is allowed at any time, also from the background.</summary>

@@ -29,6 +29,9 @@ public sealed class Updater
     /// <param name="file">The file of this platform in a release: ClipRoom.exe or ClipRoom.apk.</param>
     public Updater(string file) : this(file, $"https://github.com/{Repository}/releases/", Convert.FromBase64String(PublicKey)) { }
 
+    /// <summary>For a browser, where the app does not install the file itself.</summary>
+    public static string Page(Update update) => $"https://github.com/{Repository}/releases/download/v{update.Version}/{update.File}";
+
     internal Updater(string file, string from, byte[] key)
     {
         (this.file, this.from, this.key) = (file, from, key);
