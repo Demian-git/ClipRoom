@@ -18,16 +18,25 @@ public sealed class NodeTests : IDisposable
         public readonly ClipNode Node;
         public readonly ConcurrentQueue<Clip> Got = new();
         public readonly Guid Id;
+        public readonly (byte[] Secret, byte[] Public) Keys;
+        public readonly ConcurrentQueue<Guest> Asked = new();
+        /// <summary>What its user does when a guest knocks. Null: nothing yet.</summary>
+        public bool? Says = true;
+        public bool Evicted;
 
-        public Device(string name, Guid? id = null)
+        public Device(string name, Guid? id = null, (byte[], byte[])? keys = null)
         {
             Id = id ?? Guid.NewGuid();
+            Keys = keys ?? Primitives.NewIdentity();
             Node = new ClipNode(new NodeOptions
             {
                 DeviceId = Id, DeviceName = name, Platform = "test", UdpPort = 0, TcpPort = 0,
                 Broadcast = false, Bind = IPAddress.Loopback, BeaconEvery = TimeSpan.FromMilliseconds(200),
+                Secret = Keys.Secret, PublicKey = Keys.Public,
             });
             Node.ClipReceived += Got.Enqueue;
+            Node.GuestArrived += g => { Asked.Enqueue(g); if (Says is { } answer) Node.Answer(g.Id, answer); };
+            Node.Evicted += _ => Evicted = true;
             Node.Start();
         }
 
@@ -35,15 +44,44 @@ public sealed class NodeTests : IDisposable
         public void Dispose() => Node.Dispose();
     }
 
-    Device Add(string name, Device? knows = null, Guid? id = null)
+    Device Add(string name, Device? knows = null, Guid? id = null, (byte[], byte[])? keys = null)
     {
-        var d = new Device(name, id);
+        var d = new Device(name, id, keys);
         if (knows is not null) d.Node.SetAddress(knows.Address);
         devices.Add(d);
         return d;
     }
 
     public void Dispose() => devices.ForEach(d => d.Dispose());
+
+    /// <summary>Closes the app of this device and returns how to start it again.</summary>
+    Func<Device?, Device> Off(Device d)
+    {
+        var saved = d.Node.Membership!;
+        d.Dispose();
+        devices.Remove(d);
+        return knows =>
+        {
+            var again = Add("again", knows, d.Id, d.Keys);
+            again.Node.Enter(saved);
+            return again;
+        };
+    }
+
+    async Task<(Device A, Device B, Device C)> Three()
+    {
+        var a = Add("A");
+        a.Node.Enter(Room.Create("r"));
+        var b = Add("B", a);
+        await Join(b, a);
+        var c = Add("C", a);
+        await Join(c, a);
+        c.Node.SetAddress(b.Address);
+        await Until(() => devices.All(d => d.Node.Members.Count == 2), "everyone sees everyone");
+        return (a, b, c);
+    }
+
+    static bool Sees(Device a, Device b) => a.Node.Members.Any(m => m.Id == b.Id);
 
     static async Task Until(Func<bool> ok, string what, int seconds = 10)
     {
@@ -134,7 +172,7 @@ public sealed class NodeTests : IDisposable
         {
             var invite = (await a.Node.InviteAsync(standing))!;
             Assert.Equal(standing ? 12 : 8, invite.Code.Length);
-            for (var i = 0; i < 10; i++) invite.Failed();
+            for (var i = 0; i < 20; i++) invite.Failed();
             Assert.False(invite.TakesGuests);
             Assert.Equal(!standing, a.Node.Invite is null);
             if (!standing) continue;
@@ -155,7 +193,7 @@ public sealed class NodeTests : IDisposable
         a.Dispose();
         devices.Remove(a);
 
-        var again = Add("A", id: a.Id);
+        var again = Add("A", id: a.Id, keys: a.Keys);
         again.Node.Enter(room);
         var reopened = await again.Node.InviteAsync(() => Invite.Reopen(new SavedInvite(invite.Id, invite.Code)));
         Assert.Equal(invite.Code, reopened!.Code);
@@ -184,7 +222,7 @@ public sealed class NodeTests : IDisposable
         // UDP: no invite is open, so a query gets no answer, and member talk is unreadable.
         using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         a.Node.SetAddress((IPEndPoint)udp.Client.LocalEndPoint!);
-        await udp.SendAsync("{\"app\":\"cliproom/1\",\"type\":\"query\"}"u8.ToArray(), a.Address);
+        await udp.SendAsync("{\"app\":\"cliproom/2\",\"type\":\"query\"}"u8.ToArray(), a.Address);
         var packets = new List<string>();
         for (var i = 0; i < 5; i++) packets.Add(Encoding.UTF8.GetString((await udp.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5))).Buffer));
         Assert.All(packets, p => Assert.Contains("\"type\":\"room\"", p));
@@ -198,13 +236,13 @@ public sealed class NodeTests : IDisposable
             using var tcp = new TcpClient();
             await tcp.ConnectAsync(IPAddress.Loopback, a.Node.TcpPort);
             var hello = RandomNumberGenerator.GetBytes(102);
-            "CLRM"u8.CopyTo(hello);
+            "CLR2"u8.CopyTo(hello);
             hello[4] = mode;
             using var key = new EphemeralKey();
             key.WritePublic(hello.AsSpan(5));
             await tcp.GetStream().WriteAsync(hello);
             var got = 0;
-            try { got = await tcp.GetStream().ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(7)); } catch (IOException) { }
+            try { got = await tcp.GetStream().ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(10)); } catch (IOException) { }
             Assert.Equal(0, got);
         }
         Assert.Empty(a.Node.Members);
@@ -339,7 +377,7 @@ public sealed class NodeTests : IDisposable
         devices.Remove(b);
         a.Node.Publish(ClipContent.FromText("while away"));
 
-        var again = Add("B", a, b.Id);
+        var again = Add("B", a, b.Id, b.Keys);
         again.Node.Enter(saved);
         await Until(() => again.Got.Any(c => c.Content.Text == "while away"), "catches up");
         Assert.Single(a.Node.Members);
@@ -369,7 +407,7 @@ public sealed class NodeTests : IDisposable
         var room = Room.Create("r");
         a.Node.Enter(room);
         using (var udp = new UdpClient())
-            foreach (var junk in new[] { "", "{", "null", "[]", "{\"app\":\"cliproom/1\"}", "{\"app\":\"cliproom/1\",\"type\":\"invite\",\"invite\":\"x\"}", "{\"app\":\"cliproom/1\",\"type\":\"room\",\"sealed\":\"AAAA\"}" })
+            foreach (var junk in new[] { "", "{", "null", "[]", "{\"app\":\"cliproom/2\"}", "{\"app\":\"cliproom/2\",\"type\":\"invite\",\"invite\":\"x\"}", "{\"app\":\"cliproom/2\",\"type\":\"room\",\"sealed\":\"AAAA\"}" })
                 await udp.SendAsync(Encoding.UTF8.GetBytes(junk), a.Address);
         var b = Add("B", a);
         await Join(b, a);
@@ -386,10 +424,10 @@ public sealed class NodeTests : IDisposable
         await dial.ConnectAsync(listener.LocalEndpoint);
         using var accepted = await listener.AcceptSocketAsync();
         var room = Room.Create("r");
-        var one = SecureChannel.OpenMemberAsync(dial, room, true, default);
-        var two = SecureChannel.OpenMemberAsync(accepted, room, false, default);
-        using var x = await one;
-        using var y = await two;
+        var one = SecureChannel.OpenMemberAsync(dial, [room], true, default);
+        var two = SecureChannel.OpenMemberAsync(accepted, [Room.Create("other"), room], false, default);
+        using var x = (await one).Channel;
+        using var y = (await two).Channel;
         await x.SendAsync(9, "hello"u8.ToArray(), default);
         var (type, body) = await y.ReceiveAsync(default);
         Assert.Equal(9, type);
@@ -402,6 +440,274 @@ public sealed class NodeTests : IDisposable
         raw[8] ^= 1;
         await dial.SendAsync(raw);
         await Assert.ThrowsAnyAsync<CryptographicException>(() => y.ReceiveAsync(default));
+    }
+
+    // ---- Letting in ----
+
+    [Fact]
+    public async Task The_code_alone_does_not_open_the_door()
+    {
+        var a = Add("A");
+        a.Says = null;
+        a.Node.Enter(Room.Create("r"));
+        a.Node.Publish(ClipContent.FromText("secret"));
+        var invite = (await a.Node.InviteAsync(standing: true))!;
+        var b = Add("B", a);
+        var join = b.Node.JoinAsync(await Listed(b, invite), invite.Code, TimeSpan.FromSeconds(3));
+        await Until(() => a.Node.Guests.Count == 1 && b.Node.WaitingForAnswer, "asked");
+        Assert.Equal(new Guest(b.Id, "B", "test"), a.Node.Guests[0]);
+        // Longer than the time to get through: waiting for a person is not a failure.
+        await Task.Delay(4000);
+        Assert.False(join.IsCompleted);
+        Assert.Null(b.Node.Room);
+        Assert.Empty(a.Node.Members);
+        Assert.Empty(b.Got);
+        Assert.Single(a.Asked);
+
+        a.Node.Answer(b.Id, true);
+        Assert.Equal(JoinResult.Joined, (await join).Result);
+        await Until(() => Sees(a, b) && Sees(b, a), "connected");
+        Assert.Empty(a.Node.Guests);
+        Assert.NotNull(a.Node.Invite);
+    }
+
+    [Fact]
+    public async Task One_broken_connection_is_not_taken_for_a_wrong_code()
+    {
+        var a = Add("A");
+        a.Node.Enter(Room.Create("r"));
+        var invite = (await a.Node.InviteAsync())!;
+        // In between: the first connection breaks, the others go through.
+        using var between = new TcpListener(IPAddress.Loopback, 0);
+        between.Start();
+        _ = Task.Run(async () =>
+        {
+            for (var n = 0; ; n++)
+            {
+                var near = await between.AcceptTcpClientAsync();
+                var far = new TcpClient();
+                await far.ConnectAsync(IPAddress.Loopback, a.Node.TcpPort);
+                if (n == 0)
+                {
+                    // Both hellos pass, then it breaks while the newcomer waits to hear about its code.
+                    var hello = new byte[102];
+                    foreach (var (from, to) in new[] { (near, far), (far, near) })
+                    {
+                        await from.GetStream().ReadExactlyAsync(hello);
+                        await to.GetStream().WriteAsync(hello);
+                    }
+                    await near.GetStream().ReadAsync(new byte[1000]);
+                    near.Close();
+                    far.Close();
+                    continue;
+                }
+                _ = near.GetStream().CopyToAsync(far.GetStream());
+                _ = far.GetStream().CopyToAsync(near.GetStream());
+            }
+        });
+        var b = Add("B");
+        var ticket = new Ticket(invite.Id, invite.Code, IPAddress.Loopback, ((IPEndPoint)between.LocalEndpoint).Port, 9);
+        Assert.Equal(JoinResult.Joined, (await b.Node.JoinAsync(ticket)).Result);
+    }
+
+    [Fact]
+    public async Task A_refusal_ends_the_invite()
+    {
+        var a = Add("A");
+        a.Says = false;
+        a.Node.Enter(Room.Create("r"));
+        var invite = (await a.Node.InviteAsync(standing: true))!;
+        var b = Add("B", a);
+        var seen = await Listed(b, invite);
+        Assert.Equal((JoinResult.Refused, null), await b.Node.JoinAsync(seen, invite.Code));
+        Assert.Null(a.Node.Invite);
+        a.Says = true;
+        Assert.NotEqual(JoinResult.Joined, (await b.Node.JoinAsync(seen, invite.Code, TimeSpan.FromSeconds(2))).Result);
+        Assert.Single(a.Asked);
+    }
+
+    [Fact]
+    public async Task A_wrong_code_asks_nobody_and_a_guest_who_goes_away_is_forgotten()
+    {
+        var a = Add("A");
+        a.Says = null;
+        a.Node.Enter(Room.Create("r"));
+        var invite = (await a.Node.InviteAsync())!;
+        var b = Add("B", a);
+        Assert.Equal(JoinResult.WrongCode, (await b.Node.JoinAsync(await Listed(b, invite), InviteCode.New(8))).Result);
+        Assert.Empty(a.Asked);
+        _ = b.Node.JoinAsync(await Listed(b, invite), invite.Code);
+        await Until(() => a.Node.Guests.Count == 1, "asked");
+        // Its app is gone before anyone answers.
+        b.Dispose();
+        devices.Remove(b);
+        await Until(() => a.Node.Guests.Count == 0, "forgotten");
+        Assert.NotNull(a.Node.Invite);
+    }
+
+    // ---- Removing ----
+
+    [Fact]
+    public async Task A_removed_device_is_out_and_the_others_go_on()
+    {
+        var (a, b, c) = await Three();
+        var old = a.Node.Room!;
+        var invite = (await b.Node.InviteAsync(standing: true))!;
+        a.Node.Remove(c.Id);
+        await Until(() => c.Evicted && c.Node.Room is null, "C is told");
+        await Until(() => Sees(a, b) && Sees(b, a), "A and B are together again");
+        Assert.False(old.Key.AsSpan().SequenceEqual(a.Node.Room!.Key));
+        Assert.Equal(a.Node.Room.Key, b.Node.Room!.Key);
+        Assert.DoesNotContain(a.Node.Devices.Concat(b.Node.Devices), d => d.Id == c.Id);
+        // C may know this code.
+        Assert.Null(b.Node.Invite);
+        b.Node.Publish(ClipContent.FromText("without C"));
+        await Until(() => a.Got.Any(x => x.Content.Text == "without C"), "arrives");
+        Assert.DoesNotContain(c.Got, x => x.Content.Text == "without C");
+
+        // Let in again, it is a member like any other.
+        c.Node.SetAddress(a.Address);
+        await Join(c, a);
+        c.Node.SetAddress(b.Address);
+        await Until(() => Sees(b, c) && Sees(c, b), "B takes it as well");
+    }
+
+    [Fact]
+    public async Task A_removed_device_that_does_not_obey_stays_out()
+    {
+        var (a, b, c) = await Three();
+        var kept = c.Node.Membership!;
+        a.Node.Remove(c.Id);
+        await Until(() => c.Evicted && Sees(a, b), "removed");
+        // Its app ignores that, and also tries as somebody else with the old key.
+        c.Node.Enter(kept);
+        var fake = Add("B", a);
+        fake.Node.Enter(kept);
+        var borrowed = Add("B", a, b.Id);
+        borrowed.Node.Enter(kept);
+        a.Node.Publish(ClipContent.FromText("private"));
+        await Task.Delay(2500);
+        Assert.Equal(b.Id, Assert.Single(a.Node.Members).Id);
+        foreach (var d in new[] { c, fake, borrowed })
+        {
+            Assert.DoesNotContain(d.Got, x => x.Content.Text == "private");
+            Assert.False(d.Node.Room?.Key.AsSpan().SequenceEqual(a.Node.Room!.Key) ?? false);
+        }
+    }
+
+    [Fact]
+    public async Task Devices_that_were_off_learn_about_it_when_they_come_back()
+    {
+        var (a, b, c) = await Three();
+        var d = Add("D", a);
+        await Join(d, a);
+        await Until(() => a.Node.Devices.Count == 3, "A knows all");
+        var (bBack, cBack) = (Off(b), Off(c));
+        await Until(() => a.Node.Members.Count == 1, "B and C are off");
+        Assert.Equal(3, a.Node.Devices.Count);
+        a.Node.Remove(c.Id);
+        await Until(() => Sees(a, d) && d.Node.Devices.Count == 2, "D moved");
+        // Twice, so that B is two keys behind.
+        a.Node.Remove(d.Id);
+        await Until(() => d.Evicted, "D is out too");
+
+        var again = bBack(a);
+        await Until(() => Sees(a, again) && Sees(again, a), "B is back with the new key");
+        Assert.Equal(a.Node.Room!.Key, again.Node.Room!.Key);
+        Assert.Single(again.Node.Devices);
+        var lost = cBack(a);
+        await Until(() => lost.Evicted, "C is told");
+        Assert.Single(a.Node.Members);
+    }
+
+    [Fact]
+    public async Task Leaving_takes_a_device_off_the_list_and_closing_the_app_does_not()
+    {
+        var (a, b, c) = await Three();
+        b.Node.Leave();
+        await Until(() => a.Node.Devices.All(d => d.Id != b.Id), "B left");
+        Off(c);
+        await Until(() => a.Node.Members.Count == 0, "C is off");
+        Assert.Equal(new RoomDevice(c.Id, "C", "test", false), Assert.Single(a.Node.Devices));
+    }
+
+    [Fact]
+    public async Task Sessions_remember_members_and_keys()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var port = 0;
+        ClipSession Open(string name) => new(Path.Combine(dir.FullName, name), "test", name, o => o with
+        {
+            UdpPort = 0, TcpPort = 0, Broadcast = false, Bind = IPAddress.Loopback, BeaconEvery = TimeSpan.FromMilliseconds(200),
+        });
+        try
+        {
+            var a = Open("a");
+            var b = Open("b");
+            await a.CreateAsync("방");
+            a.Node.GuestArrived += g => a.Answer(g.Id, true);
+            b.SetAddress($"127.0.0.1:{a.Node.UdpPort}");
+            await Until(() => b.Node.NearbyRooms.Count == 1, "listed");
+            Assert.Equal(JoinResult.Joined, await b.JoinAsync(b.Node.NearbyRooms[0], a.Node.Invite!.Code));
+            await Until(() => a.Node.Members.Count == 1 && b.Node.Members.Count == 1, "connected");
+            await a.InviteAsync(standing: true);
+            var code = a.Node.Invite!.Code;
+            b.Dispose();
+            a.Dispose();
+
+            a = Open("a");
+            Assert.Equal("b", Assert.Single(a.Node.Devices).Name);
+            await Until(() => a.Node.Invite?.Code == code, "standing invite is back");
+            a.Remove(a.Node.Devices[0].Id);
+            a.Dispose();
+
+            a = Open("a");
+            port = a.Node.UdpPort;
+            Assert.Empty(a.Node.Devices);
+            await Task.Delay(500);
+            Assert.Null(a.Node.Invite);
+            b = Open("b");
+            b.SetAddress($"127.0.0.1:{port}");
+            await Until(() => b.EvictedFrom == "방" && b.Node.Room is null, "b is told after all restarts");
+            b.Dispose();
+            b = Open("b");
+            Assert.Null(b.Node.Room);
+            b.Dispose();
+            a.Dispose();
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public async Task Nobody_can_sit_in_between_with_the_room_key()
+    {
+        // C has the room key and passes B's signed hello on to A, over its own connections to both.
+        var room = Room.Create("r");
+        var (b, evil) = (Primitives.NewIdentity(), Primitives.NewIdentity());
+        HelloMessage Hello(byte[] key) => new(Guid.NewGuid(), Guid.NewGuid(), "x", "test", key);
+        var hello = Hello(b.Public);
+
+        var (b1, c1) = await Pair();
+        var bSide = PeerLink.OpenAsync(b1, [room], hello, b.Secret, true, default);
+        var (toB, _) = await SecureChannel.OpenMemberAsync(c1, [room], false, default);
+        var stolen = (await toB.ReceiveAsync(default)).Body.ToArray();
+
+        var (c2, a2) = await Pair();
+        var aSide = PeerLink.OpenAsync(a2, [room], Hello(evil.Public), evil.Secret, false, default);
+        var (toA, _) = await SecureChannel.OpenMemberAsync(c2, [room], true, default);
+        await toA.SendAsync(FrameType.Hello, stolen, default);
+        await Assert.ThrowsAsync<InvalidDataException>(() => aSide);
+        toB.Dispose();
+        await Assert.ThrowsAnyAsync<Exception>(() => bSide);
+    }
+
+    static async Task<(Socket, Socket)> Pair()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var dial = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await dial.ConnectAsync(listener.LocalEndpoint);
+        return (dial, await listener.AcceptSocketAsync());
     }
 
     [Fact]

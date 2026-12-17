@@ -27,7 +27,7 @@ public sealed class Updater
     }
 
     /// <param name="file">The file of this platform in a release: ClipRoom.exe or ClipRoom.apk.</param>
-    public Updater(string file) : this(file, $"https://github.com/{Repository}/releases/latest/download/", Convert.FromBase64String(PublicKey)) { }
+    public Updater(string file) : this(file, $"https://github.com/{Repository}/releases/", Convert.FromBase64String(PublicKey)) { }
 
     internal Updater(string file, string from, byte[] key)
     {
@@ -56,7 +56,7 @@ public sealed class Updater
 
     async Task<byte[]> Small(string name, CancellationToken ct)
     {
-        using var answer = await http.GetAsync(from + name, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var answer = await http.GetAsync(from + "latest/download/" + name, HttpCompletionOption.ResponseHeadersRead, ct);
         answer.EnsureSuccessStatusCode();
         var buffer = new byte[16 * 1024];
         await using var stream = await answer.Content.ReadAsStreamAsync(ct);
@@ -70,7 +70,7 @@ public sealed class Updater
         var part = path + ".part";
         try
         {
-            using (var answer = await http.GetAsync(from + update.File, HttpCompletionOption.ResponseHeadersRead, ct))
+            using (var answer = await http.GetAsync($"{from}download/v{update.Version}/{update.File}", HttpCompletionOption.ResponseHeadersRead, ct))
             {
                 answer.EnsureSuccessStatusCode();
                 var total = answer.Content.Headers.ContentLength ?? 0;

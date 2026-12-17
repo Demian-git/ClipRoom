@@ -34,6 +34,8 @@ static class Hub
 
     public static ClipSession Session { get; private set; } = null!;
     public static Updater Updater { get; } = new("ClipRoom.apk");
+    /// <summary>The main screen is visible, so guests need no notification.</summary>
+    public static bool OnScreen { get; set; }
     public static bool InRoom => Session.Node.Room is not null;
 
     public static void Start(Context context)
@@ -49,6 +51,11 @@ static class Hub
         Session = new ClipSession(System.IO.Path.Combine(app.FilesDir!.AbsolutePath, "state.json"), "android", name);
         Session.Apply += clip => main.Post(() => { if (Session.IsLatest(clip)) Put(clip.Content); });
 
+        Session.Evicted += () =>
+        {
+            ClipService.Stop(app);
+            Say($"“{Session.EvictedFrom}” 방에서 내보내졌습니다");
+        };
         Session.WatchForUpdates(Updater);
         watch = new WatchNetwork();
         ((ConnectivityManager)app.GetSystemService(Context.ConnectivityService)!).RegisterDefaultNetworkCallback(watch);

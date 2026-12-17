@@ -17,7 +17,7 @@ sealed class SecureChannel : IDisposable
     const int TagSize = 16;
     const int ProofSize = 32;
     const int PrologueSize = 4 + 1 + Primitives.PointSize + ProofSize;
-    static readonly byte[] Magic = "CLRM"u8.ToArray();
+    static readonly byte[] Magic = "CLR2"u8.ToArray();
     const byte MemberMode = 1, InviteMode = 2;
 
     readonly Socket socket;
@@ -29,8 +29,12 @@ sealed class SecureChannel : IDisposable
     readonly byte[] plain = new byte[MaxPlain];
     ulong sent, received;
 
-    SecureChannel(Socket socket, NetworkStream stream, byte[] sendKey, byte[] receiveKey)
+    /// <summary>Hash of both opening messages: different for every connection, the same at both ends.</summary>
+    public byte[] Transcript { get; }
+
+    SecureChannel(Socket socket, NetworkStream stream, byte[] sendKey, byte[] receiveKey, byte[] transcript)
     {
+        Transcript = transcript;
         this.socket = socket;
         this.stream = stream;
         this.sendKey = new AesGcm(sendKey, TagSize);
@@ -38,12 +42,13 @@ sealed class SecureChannel : IDisposable
     }
 
     /// <summary>Between members. Whoever cannot prove the room key gets no answer at all, only a closed connection.</summary>
-    public static Task<SecureChannel> OpenMemberAsync(Socket socket, Room room, bool dialed, CancellationToken ct) =>
-        OpenAsync(socket, MemberMode, room.Key, room.DialKey, dialed, ct);
+    /// <param name="rooms">The one to dial, or when answering all whose key is accepted.</param>
+    public static Task<(SecureChannel Channel, Room? Room)> OpenMemberAsync(Socket socket, IReadOnlyList<Room> rooms, bool dialed, CancellationToken ct) =>
+        OpenAsync(socket, MemberMode, rooms, null, dialed, ct);
 
     /// <summary>Between a newcomer and the host of an invite. The code is proved by the first frame, newcomer first.</summary>
-    public static Task<SecureChannel> OpenInviteAsync(Socket socket, byte[] inviteKey, bool dialed, CancellationToken ct) =>
-        OpenAsync(socket, InviteMode, inviteKey, null, dialed, ct);
+    public static async Task<SecureChannel> OpenInviteAsync(Socket socket, byte[] inviteKey, bool dialed, CancellationToken ct) =>
+        (await OpenAsync(socket, InviteMode, [], inviteKey, dialed, ct)).Channel;
 
     /// <summary>What a dialing stranger wants, read without taking it off the socket.</summary>
     public static async Task<bool> WantsInviteAsync(Socket socket, CancellationToken ct)
@@ -58,7 +63,7 @@ sealed class SecureChannel : IDisposable
         return head[4] == InviteMode;
     }
 
-    static async Task<SecureChannel> OpenAsync(Socket socket, byte mode, byte[] sharedKey, byte[]? proofKey, bool dialed, CancellationToken ct)
+    static async Task<(SecureChannel Channel, Room? Room)> OpenAsync(Socket socket, byte mode, IReadOnlyList<Room> rooms, byte[]? inviteKey, bool dialed, CancellationToken ct)
     {
         socket.NoDelay = true;
         var stream = new NetworkStream(socket, ownsSocket: false);
@@ -69,30 +74,34 @@ sealed class SecureChannel : IDisposable
         mine.WritePublic(hello.AsSpan(5));
 
         var other = new byte[PrologueSize];
+        Room? room = null;
         if (dialed)
         {
-            Prove(proofKey, hello, []);
+            room = mode == MemberMode ? rooms[0] : null;
+            Prove(room?.DialKey, hello, []);
             await stream.WriteAsync(hello, ct);
             await stream.ReadExactlyAsync(other, ct);
-            Check(proofKey, other, mode, hello);
+            CheckHead(other, mode);
+            if (room is not null && !Proves(room.DialKey, other, hello)) throw new WrongKeyException();
         }
         else
         {
             await stream.ReadExactlyAsync(other, ct);
-            Check(proofKey, other, mode, []);
-            Prove(proofKey, hello, other);
+            CheckHead(other, mode);
+            if (mode == MemberMode) room = rooms.FirstOrDefault(r => Proves(r.DialKey, other, [])) ?? throw new WrongKeyException();
+            Prove(room?.DialKey, hello, other);
             await stream.WriteAsync(hello, ct);
         }
 
         var secret = mine.Agree(other.AsSpan(5, Primitives.PointSize));
         var (first, second) = dialed ? (hello, other) : (other, hello);
         byte[] transcript = SHA256.HashData([.. first, .. second]);
-        var keys = HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, 64, sharedKey, transcript);
+        var keys = HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, 64, room?.Key ?? inviteKey!, transcript);
         CryptographicOperations.ZeroMemory(secret);
         var (dialKey, acceptKey) = (keys[..32], keys[32..]);
-        return dialed
-            ? new SecureChannel(socket, stream, dialKey, acceptKey)
-            : new SecureChannel(socket, stream, acceptKey, dialKey);
+        return (dialed
+            ? new SecureChannel(socket, stream, dialKey, acceptKey, transcript)
+            : new SecureChannel(socket, stream, acceptKey, dialKey, transcript), room);
     }
 
     /// <summary>The proof covers this side's message and, for the answer, the one it answers.</summary>
@@ -106,12 +115,13 @@ sealed class SecureChannel : IDisposable
         else Proof(key, message, answered).CopyTo(message, PrologueSize - ProofSize);
     }
 
-    static void Check(byte[]? key, byte[] message, byte mode, byte[] answered)
+    static void CheckHead(byte[] message, byte mode)
     {
         if (!message.AsSpan(0, 4).SequenceEqual(Magic) || message[4] != mode) throw new InvalidDataException("Not this protocol.");
-        if (key is not null && !CryptographicOperations.FixedTimeEquals(Proof(key, message, answered), message.AsSpan(PrologueSize - ProofSize)))
-            throw new WrongKeyException();
     }
+
+    static bool Proves(byte[] key, byte[] message, byte[] answered) =>
+        CryptographicOperations.FixedTimeEquals(Proof(key, message, answered), message.AsSpan(PrologueSize - ProofSize));
 
     public async Task SendAsync(byte type, ReadOnlyMemory<byte> body, CancellationToken ct)
     {

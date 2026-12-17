@@ -10,8 +10,14 @@ namespace ClipRoom.Droid;
 public class ClipService : Service
 {
     const int Id = 1;
-    const string Channel = "room", Toggle = "toggle";
+    const string Channel = "room", Toggle = "toggle", Door = "guests", Allow = "allow", Refuse = "refuse";
+    static readonly Handler main = new(Looper.MainLooper!);
+    static ClipService? running;
+    readonly HashSet<Guid> asked = [];
     string? shown;
+
+    /// <summary>The main screen came or went.</summary>
+    public static void ScreenChanged() => running?.RefreshGuests();
 
     public static void Run(Context context) => context.StartForegroundService(new Intent(context, typeof(ClipService)));
     public static void Stop(Context context) => context.StopService(new Intent(context, typeof(ClipService)));
@@ -23,12 +29,15 @@ public class ClipService : Service
         base.OnCreate();
         var manager = (NotificationManager)GetSystemService(NotificationService)!;
         manager.CreateNotificationChannel(new NotificationChannel(Channel, "연결된 방", NotificationImportance.Low));
+        manager.CreateNotificationChannel(new NotificationChannel(Door, "들어오려는 기기", NotificationImportance.High));
+        running = this;
         Hub.Session.Changed += Refresh;
     }
 
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
         if (intent?.Action == Toggle) Hub.Session.SetPaused(!Hub.Session.Paused);
+        if (intent?.Action is Allow or Refuse && Guid.TryParse(intent.Data?.SchemeSpecificPart, out var guest)) Hub.Session.Answer(guest, intent.Action == Allow);
         StartForeground(Id, Build(), ForegroundService.TypeConnectedDevice);
         if (!Hub.InRoom) { StopForeground(StopForegroundFlags.Remove); StopSelf(); }
         return StartCommandResult.Sticky;
@@ -37,11 +46,53 @@ public class ClipService : Service
     public override void OnDestroy()
     {
         Hub.Session.Changed -= Refresh;
+        running = null;
+        foreach (var id in asked) ((NotificationManager)GetSystemService(NotificationService)!).Cancel(id.ToString(), Id);
         base.OnDestroy();
+    }
+
+    void RefreshGuests()
+    {
+        var manager = (NotificationManager)GetSystemService(NotificationService)!;
+        IReadOnlyList<Guest> now = Hub.OnScreen ? [] : Hub.Session.Node.Guests;
+        foreach (var gone in asked.Where(id => now.All(g => g.Id != id)).ToArray())
+        {
+            asked.Remove(gone);
+            manager.Cancel(gone.ToString(), Id);
+        }
+        foreach (var guest in now)
+            if (asked.Add(guest.Id)) manager.Notify(guest.Id.ToString(), Id, BuildGuest(guest));
+    }
+
+    Notification BuildGuest(Guest guest)
+    {
+        const PendingIntentFlags keep = PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent;
+        var open = PendingIntent.GetActivity(this, 0, new Intent(this, typeof(MainActivity)).AddFlags(ActivityFlags.NewTask), keep);
+        Notification.Action Button(string text, string action)
+        {
+            var answer = PendingIntent.GetService(this, 0, new Intent(this, typeof(ClipService)).SetAction(action).SetData(Android.Net.Uri.FromParts("guest", guest.Id.ToString(), null)), keep);
+            var button = new Notification.Action.Builder(null, text, answer);
+            // Whoever holds the locked phone must not be able to let someone in.
+            if (OperatingSystem.IsAndroidVersionAtLeast(31)) button.SetAuthenticationRequired(true);
+            return button.Build();
+        }
+        return new Notification.Builder(this, Door)
+            .SetSmallIcon(Resource.Drawable.ic_copy)!
+            .SetColor(GetColor(Resource.Color.primary))!
+            .SetContentTitle($"{guest.Name}: 방에 들어오려고 합니다")!
+            .SetContentText("모르는 기기면 거절하세요. 거절하면 초대도 닫힙니다.")!
+            .SetContentIntent(open)!
+            .AddAction(Button("거절", Refuse))!
+            .AddAction(Button("허용", Allow))!
+            .SetAutoCancel(true)!
+            // Apart from the lasting one, or Android folds both together and hides the buttons.
+            .SetGroup(Door)!
+            .Build();
     }
 
     void Refresh()
     {
+        main.Post(RefreshGuests);
         if (!Hub.InRoom) return;
         if (Words() == shown) return;
         ((NotificationManager)GetSystemService(NotificationService)!).Notify(Id, Build());

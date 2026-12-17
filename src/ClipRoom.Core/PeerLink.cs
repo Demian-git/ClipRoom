@@ -16,30 +16,45 @@ sealed class PeerLink : IDisposable
     long lastHeard = Environment.TickCount64;
 
     public HelloMessage Peer { get; }
+    /// <summary>The room whose key opened this connection.</summary>
+    public Room Room { get; }
     public bool Dialed { get; }
     public long OpenedAt { get; } = Environment.TickCount64;
 
     public event Action<PeerLink, Clip>? ClipArrived;
     public event Action<PeerLink>? Closed;
+    /// <summary>The other side left for good.</summary>
+    public event Action<PeerLink>? PeerLeft;
+    /// <summary>The room has a new key.</summary>
+    public event Action<PeerLink, MoveMessage>? Moved;
+    /// <summary>This device was removed from the room.</summary>
+    public event Action<PeerLink>? Removed;
 
-    PeerLink(SecureChannel channel, HelloMessage peer, bool dialed)
+    PeerLink(SecureChannel channel, Room room, HelloMessage peer, bool dialed)
     {
+        Room = room;
         this.channel = channel;
         Peer = peer;
         Dialed = dialed;
     }
 
-    /// <summary>Proves the room key both ways, then says hello.</summary>
-    public static async Task<PeerLink> OpenAsync(Socket socket, Room room, HelloMessage me, bool dialed, CancellationToken ct)
+    /// <summary>
+    /// Proves the room key both ways, then says hello. The hello is signed by the device over the fresh keys of this
+    /// connection, so another holder of the room key can neither pretend to be that device nor sit in between.
+    /// </summary>
+    public static async Task<PeerLink> OpenAsync(Socket socket, IReadOnlyList<Room> rooms, HelloMessage me, byte[] secret, bool dialed, CancellationToken ct)
     {
         SecureChannel? channel = null;
         try
         {
-            channel = await SecureChannel.OpenMemberAsync(socket, room, dialed, ct);
-            await channel.SendAsync(FrameType.Hello, JsonSerializer.SerializeToUtf8Bytes(me, Json.Default.HelloMessage), ct);
+            (channel, var room) = await SecureChannel.OpenMemberAsync(socket, rooms, dialed, ct);
+            var signed = me with { Signature = Primitives.Sign(secret, ToSign(channel, me.Device, dialed)) };
+            await channel.SendAsync(FrameType.Hello, JsonSerializer.SerializeToUtf8Bytes(signed, Json.Default.HelloMessage), ct);
             var (type, body) = await channel.ReceiveAsync(ct);
             var peer = type == FrameType.Hello ? JsonSerializer.Deserialize(body.Span, Json.Default.HelloMessage) : null;
-            return new PeerLink(channel, peer ?? throw new InvalidDataException("Expected a hello."), dialed);
+            if (peer is not { PublicKey: { } key, Signature: { } signature }) throw new InvalidDataException("Expected a hello.");
+            if (!Primitives.Verify(key, ToSign(channel, peer.Device, !dialed), signature)) throw new InvalidDataException("Not the device it claims to be.");
+            return new PeerLink(channel, room!, peer, dialed);
         }
         catch
         {
@@ -48,6 +63,9 @@ sealed class PeerLink : IDisposable
             throw;
         }
     }
+
+    static byte[] ToSign(SecureChannel channel, Guid device, bool dialed) =>
+        [.. "cliproom device"u8, dialed ? (byte)1 : (byte)2, .. device.ToByteArray(bigEndian: true), .. channel.Transcript];
 
     public void Start()
     {
@@ -63,14 +81,17 @@ sealed class PeerLink : IDisposable
         lock (wake) if (wake.CurrentCount == 0) wake.Release();
     }
 
-    public async Task SayByeAsync()
+    /// <summary>One last message. The other side hangs up once it has read it; hanging up first could lose it.</summary>
+    public async Task FinishAsync(byte type, byte[]? body = null)
     {
         try
         {
-            using var limit = new CancellationTokenSource(500);
-            await channel.SendAsync(FrameType.Bye, default, limit.Token);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+            limit.CancelAfter(1500);
+            await channel.SendAsync(type, body, limit.Token);
+            await Task.Delay(Timeout.Infinite, limit.Token);
         }
-        catch { /* leaving anyway */ }
+        catch { /* closed by the other side, or it does not answer */ }
         Close();
     }
 
@@ -125,8 +146,16 @@ sealed class PeerLink : IDisposable
                         data = new MemoryStream();
                     }
                     break;
+                case FrameType.Move:
+                    if (JsonSerializer.Deserialize(body.Span, Json.Default.MoveMessage) is { } move) Moved?.Invoke(this, move);
+                    return;
+                case FrameType.Removed:
+                    Removed?.Invoke(this);
+                    return;
+                case FrameType.Left:
+                    PeerLeft?.Invoke(this);
+                    return;
                 case FrameType.Bye:
-                    Close();
                     return;
             }
         }

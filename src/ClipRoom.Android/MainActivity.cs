@@ -29,6 +29,11 @@ public class MainActivity : Activity
     TextView topTitle = null!;
     LinearLayout lobby = null!, inside = null!, settings = null!;
 
+    LinearLayout guestCards = null!;
+    IReadOnlyList<Guest> shownGuests = [];
+    Guid? removing;
+    TextView evicted = null!, joinNote = null!;
+
     TextView lobbyTitle = null!, lobbyHint = null!, joinError = null!, createError = null!, addressNote = null!;
     LinearLayout rooms = null!, joinPanel = null!, addressPanel = null!;
     EditText codeBox = null!, roomName = null!, address = null!;
@@ -86,6 +91,8 @@ public class MainActivity : Activity
     {
         base.OnResume();
         clipboard.PrimaryClipChanged += OnCopied;
+        Hub.OnScreen = true;
+        ClipService.ScreenChanged();
         session.Node.Hurry();
         Refresh();
         Tick();
@@ -94,6 +101,9 @@ public class MainActivity : Activity
     protected override void OnPause()
     {
         clipboard.PrimaryClipChanged -= OnCopied;
+        Hub.OnScreen = false;
+        ClipService.ScreenChanged();
+        removing = null;
         main.RemoveCallbacksAndMessages(null);
         Volatile.Write(ref refreshing, false);
         base.OnPause();
@@ -133,13 +143,14 @@ public class MainActivity : Activity
         installUpdate = ui.Button("업데이트", Ui.Kind.Outline, Install);
         updateCard = ui.Card(ui.Line(12, Ui.Grow(ui.Stack(4, updateTitle, updateNote)), installUpdate));
         updateCard.SetPadding(ui.Dp(16), ui.Dp(12), ui.Dp(16), ui.Dp(12));
-        var pages = ui.Stack(24, updateCard);
+        guestCards = ui.Stack(8);
+        var pages = ui.Stack(24, guestCards, updateCard);
         pages.SetPadding(ui.Dp(24), ui.Dp(16), ui.Dp(24), ui.Dp(32));
         foreach (var page in new[] { lobby, inside, settings }) pages.AddView(page, new LinearLayout.LayoutParams(MatchParent, WrapContent));
         var scroll = new ScrollView(this) { FillViewport = true, VerticalScrollBarEnabled = false };
         scroll.AddView(pages, new ViewGroup.LayoutParams(MatchParent, WrapContent));
 
-        var root = new LinearLayout(this) { Orientation = Orientation.Vertical, FocusableInTouchMode = true };
+        var root = new LinearLayout(this) { Orientation = Orientation.Vertical, FocusableInTouchMode = true, DefaultFocusHighlightEnabled = false };
         root.AddView(top, new LinearLayout.LayoutParams(MatchParent, WrapContent));
         root.AddView(scroll, new LinearLayout.LayoutParams(MatchParent, 0, 1));
         root.SetOnApplyWindowInsetsListener(new Insets());
@@ -186,7 +197,9 @@ public class MainActivity : Activity
         join.Enabled = false;
         joinError = ui.Text("", 13, Resource.Color.danger);
         Ui.Show(joinError, false);
-        joinPanel = ui.Stack(8, ui.Line(8, Ui.Grow(codeBox), join), joinError);
+        joinNote = ui.Small(WaitNote);
+        Ui.Show(joinNote, false);
+        joinPanel = ui.Stack(8, ui.Line(8, Ui.Grow(codeBox), join), joinNote, joinError);
         joinPanel.SetPadding(ui.Dp(16), ui.Dp(4), ui.Dp(16), ui.Dp(16));
 
         roomName = ui.Input("방 이름", "방 이름");
@@ -211,11 +224,14 @@ public class MainActivity : Activity
 
         scan = ui.Button("QR로 들어가기", Ui.Kind.Primary, Scan, Resource.Drawable.ic_qr);
         scanNote = ui.Text("", 13, Resource.Color.danger);
+        evicted = ui.Text("", 13, Resource.Color.warning);
         Ui.Show(scanNote, false);
-        lobby = ui.Stack(32, ui.Stack(16, lobbyTitle, lobbyHint, rooms, scan, scanNote),
+        lobby = ui.Stack(32, evicted, ui.Stack(16, lobbyTitle, lobbyHint, rooms, scan, scanNote),
             ui.Stack(8, ui.Label("새 방 만들기"), ui.Line(8, Ui.Grow(roomName), create), createError),
             ui.Stack(0, help, addressPanel));
     }
+
+    const string WaitNote = "코드가 맞습니다. 방에 있는 기기에서 “허용”을 누르면 들어갑니다.";
 
     void BuildInside()
     {
@@ -332,6 +348,7 @@ public class MainActivity : Activity
         Scanner.Scan(this, async ticket =>
         {
             scan.Enabled = false;
+            scanning = true;
             var label = scan.TextFormatted;
             scan.Text = "들어가는 중…";
             var problem = "";
@@ -339,17 +356,26 @@ public class MainActivity : Activity
             {
                 var result = await session.JoinAsync(ticket);
                 if (result == JoinResult.Joined) EnteredRoom();
-                else problem = result == JoinResult.WrongCode
-                    ? "이미 닫힌 초대입니다. 상대 기기에서 “기기 초대”를 다시 눌러 주세요."
-                    : "상대 기기와 연결하지 못했습니다. 두 기기가 같은 와이파이에 있는지 확인해 주세요.";
+                else problem = result switch
+                {
+                    JoinResult.WrongCode => "이미 닫힌 초대입니다. 상대 기기에서 “기기 초대”를 다시 눌러 주세요.",
+                    JoinResult.Refused => RefusedNote,
+                    JoinResult.NoAnswer => NoAnswerNote,
+                    _ => "상대 기기와 연결하지 못했습니다. 두 기기가 같은 와이파이에 있는지 확인해 주세요.",
+                };
             }
             catch (Exception e) { problem = "오류가 나서 들어가지 못했습니다: " + e.Message; }
             scan.Enabled = true;
+            scanning = false;
             scan.TextFormatted = label;
+            scanNote.SetTextColor(ui.C(Resource.Color.danger));
             scanNote.Text = problem;
             Ui.Show(scanNote, problem.Length > 0);
         });
     }
+
+    const string RefusedNote = "방에 있는 기기에서 거절했습니다.", NoAnswerNote = "방에 있는 기기에서 아무도 “허용”을 누르지 않았습니다. 다시 시도해 주세요.";
+    bool scanning;
 
     NearbyRoom? Selected => shownRooms.FirstOrDefault(r => r.Invite == selected);
     bool CodeComplete => Selected is { } room && InviteCode.IsComplete(codeBox.Text ?? "", room);
@@ -368,6 +394,7 @@ public class MainActivity : Activity
         catch (Exception e) { problem = "오류가 나서 들어가지 못했습니다: " + e.Message; }
         joining = false;
         join.Text = "들어가기";
+        Ui.Show(joinNote, false);
         if (result == JoinResult.Joined)
         {
             selected = null;
@@ -379,6 +406,8 @@ public class MainActivity : Activity
         {
             JoinResult.WrongCode => "코드가 맞지 않습니다. 방에 있는 기기의 화면에서 다시 확인해 주세요.",
             JoinResult.Unreachable => "방의 기기와 연결하지 못했습니다. 그 기기가 켜져 있는지, 방화벽이 ClipRoom을 막지 않는지 확인해 주세요.",
+            JoinResult.Refused => RefusedNote,
+            JoinResult.NoAnswer => NoAnswerNote,
             _ => problem,
         };
         Ui.Show(joinError, true);
@@ -500,13 +529,43 @@ public class MainActivity : Activity
             updateTitle.Text = $"새 버전 {update.Version}이 나왔습니다";
             updateNote.Text = "방과 설정은 그대로 남습니다.";
         }
+        RefreshGuests();
         if (inSettings) FillTodo(allSettings, onlyMissing: false);
         else if (room is null) RefreshLobby();
         else RefreshRoom(room);
     }
 
+    void RefreshGuests()
+    {
+        var now = session.Node.Guests;
+        Ui.Show(guestCards, now.Count > 0);
+        // The buttons must not be swapped under the finger.
+        if (now.SequenceEqual(shownGuests)) return;
+        shownGuests = now;
+        guestCards.RemoveAllViews();
+        foreach (var g in now)
+        {
+            var head = ui.Line(12, ui.Icon(g.Platform == "android" ? Resource.Drawable.ic_phone : Resource.Drawable.ic_window, color: Resource.Color.highlight),
+                Ui.Grow(ui.Stack(4, ui.Text(g.Name, lines: 1), ui.Small("방에 들어오려고 합니다"))));
+            var card = ui.Card(ui.Stack(12, head, ui.Small("모르는 기기면 거절하세요. 거절하면 초대도 닫힙니다."),
+                ui.Line(8, Ui.Grow(ui.Button("거절", Ui.Kind.Outline, () => session.Answer(g.Id, false))), Ui.Grow(ui.Button("허용", Ui.Kind.Primary, () => session.Answer(g.Id, true))))));
+            card.SetPadding(ui.Dp(16), ui.Dp(16), ui.Dp(16), ui.Dp(16));
+            guestCards.AddView(card, new LinearLayout.LayoutParams(MatchParent, WrapContent));
+        }
+    }
+
     void RefreshLobby()
     {
+        Ui.Show(evicted, session.EvictedFrom is not null);
+        evicted.Text = $"“{session.EvictedFrom}” 방에서 내보내졌습니다. 다시 들어가려면 새 초대가 필요합니다.";
+        var asking = session.Node.WaitingForAnswer;
+        Ui.Show(joinNote, joining && asking);
+        if (scanning && asking)
+        {
+            scanNote.SetTextColor(ui.C(Resource.Color.muted));
+            scanNote.Text = WaitNote;
+            Ui.Show(scanNote, true);
+        }
         // While a code is checked the list must not move under the user.
         if (joining) return;
         var now = session.Node.NearbyRooms;
@@ -566,10 +625,15 @@ public class MainActivity : Activity
 
         devices.RemoveAllViews();
         devices.AddView(ui.Row(ui.Icon(Resource.Drawable.ic_phone), session.Node.DeviceName, null, ui.Small("이 기기")));
-        foreach (var m in members)
+        foreach (var d in session.Node.Devices)
         {
+            var sure = removing == d.Id;
+            var remove = ui.Text(sure ? "정말 내보내기" : "내보내기", 15, sure ? Resource.Color.danger : Resource.Color.muted);
+            remove.SetPadding(ui.Dp(8), ui.Dp(12), 0, ui.Dp(12));
+            remove.Click += (_, _) => RemoveDevice(d.Id);
             devices.AddView(ui.Rule());
-            devices.AddView(ui.Row(ui.Icon(m.Platform == "android" ? Resource.Drawable.ic_phone : Resource.Drawable.ic_window), m.Name, null, ui.Small("연결됨")));
+            devices.AddView(ui.Row(ui.Icon(d.Platform == "android" ? Resource.Drawable.ic_phone : Resource.Drawable.ic_window), d.Name,
+                sure ? "다시 초대해야 들어올 수 있습니다" : d.Connected ? "연결됨" : "연결 안 됨", remove));
         }
 
         var history = session.Node.History;
@@ -583,6 +647,22 @@ public class MainActivity : Activity
             var end = ui.Icon(done ? Resource.Drawable.ic_check : Resource.Drawable.ic_copy, 16, done ? Resource.Color.positive : Resource.Color.faint);
             clips.AddView(ui.Row(Picture(clip.Content), clip.Content.Preview(), $"{clip.OriginName} · {Ago(clip.At)}", end, () => CopyAgain(clip)));
         }
+    }
+
+    /// <summary>The first tap asks, the second one does it.</summary>
+    void RemoveDevice(Guid id)
+    {
+        if (removing == id)
+        {
+            removing = null;
+            session.Remove(id);
+        }
+        else
+        {
+            removing = id;
+            main.PostDelayed(() => { if (removing == id) { removing = null; Refresh(); } }, 5000);
+        }
+        Refresh();
     }
 
     void RefreshInvite()
@@ -601,7 +681,7 @@ public class MainActivity : Activity
         keepOpen.Checked = invite.Standing;
         inviteNote.Text = invite.Until is { } until
             ? $"{Math.Max(1, (int)Math.Ceiling((until - DateTimeOffset.Now).TotalMinutes))}분 뒤 저절로 닫힙니다. 들어온 기기는 그대로 남습니다."
-            : "닫을 때까지 같은 코드로 들어올 수 있습니다. 열려 있는 동안 같은 와이파이의 누구나 방 이름과 이 기기 이름을 볼 수 있습니다.";
+            : "닫을 때까지 같은 코드를 쓸 수 있고, 새 기기는 여기서 허용해야 들어옵니다. 열려 있는 동안 같은 와이파이의 누구나 방 이름과 이 기기 이름을 볼 수 있습니다.";
     }
 
     View Picture(ClipContent content)

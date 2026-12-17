@@ -9,7 +9,13 @@ public sealed record SavedState
 {
     public Guid DeviceId { get; init; } = Guid.NewGuid();
     public string? DeviceName { get; init; }
+    /// <summary>The key pair that other members recognise this device by.</summary>
+    public byte[]? Secret { get; init; }
+    public byte[]? PublicKey { get; init; }
     public Room? Room { get; init; }
+    public KnownDevice[] Known { get; init; } = [];
+    public KnownDevice[] Removed { get; init; } = [];
+    public Room[] Past { get; init; } = [];
     /// <summary>The standing invite, so that the code stays the same.</summary>
     public SavedInvite? Invite { get; init; }
     /// <summary>An address typed by hand, for networks that block broadcast.</summary>

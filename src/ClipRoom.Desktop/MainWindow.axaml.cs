@@ -22,7 +22,9 @@ public partial class MainWindow : Window
     readonly TextBox codeBox = new() { MaxLength = 20, FontFamily = Res<FontFamily>("Mono") };
     readonly Button joinButton = new() { Content = "들어가기", Classes = { "primary" } };
     readonly TextBlock joinError = new() { Classes = { "error" }, IsVisible = false };
+    readonly TextBlock joinNote = new() { Classes = { "small", "wrap" }, Text = "코드가 맞습니다. 방에 있는 기기에서 “허용”을 누르면 들어갑니다.", IsVisible = false };
     readonly StackPanel joinPanel;
+    Guid? removing;
     bool joining;
     IReadOnlyList<NearbyRoom> shownRooms = [];
     ClipStamp? copiedRow;
@@ -40,7 +42,7 @@ public partial class MainWindow : Window
         joinPanel = new StackPanel
         {
             Spacing = 8, Margin = new Thickness(16, 4, 16, 16),
-            Children = { new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8, Children = { codeBox, joinButton } }, joinError },
+            Children = { new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 8, Children = { codeBox, joinButton } }, joinNote, joinError },
         };
 
         RoomName.Text = $"{Environment.UserName}의 방";
@@ -125,6 +127,7 @@ public partial class MainWindow : Window
         catch (Exception e) { problem = "오류가 나서 들어가지 못했습니다: " + e.Message; }
         joining = false;
         joinButton.Content = "들어가기";
+        joinNote.IsVisible = false;
         if (result == JoinResult.Joined)
         {
             selected = null;
@@ -136,6 +139,8 @@ public partial class MainWindow : Window
             {
                 JoinResult.WrongCode => "코드가 맞지 않습니다. 방에 있는 기기의 화면에서 다시 확인해 주세요.",
                 JoinResult.Unreachable => "방의 기기와 연결하지 못했습니다. 그 기기가 켜져 있는지, 방화벽이 ClipRoom을 막지 않는지 확인해 주세요.",
+                JoinResult.Refused => "방에 있는 기기에서 거절했습니다.",
+                JoinResult.NoAnswer => "방에 있는 기기에서 아무도 “허용”을 누르지 않았습니다. 다시 시도해 주세요.",
                 _ => problem,
             };
             joinError.IsVisible = true;
@@ -201,11 +206,51 @@ public partial class MainWindow : Window
             UpdateTitle.Text = $"새 버전 {update.Version}이 나왔습니다";
             UpdateNote.Text = "잠깐 꺼졌다가 새 버전으로 다시 켜집니다.";
         }
+        RefreshGuests();
         if (room is null) RefreshLobby(); else RefreshRoom(room);
+    }
+
+    public void ShowGuests() => Scroll.ScrollToHome();
+
+    IReadOnlyList<Guest> shownGuests = [];
+
+    void RefreshGuests()
+    {
+        var now = session.Node.Guests;
+        // The buttons must not be swapped under the pointer.
+        if (now.SequenceEqual(shownGuests)) return;
+        shownGuests = now;
+        Guests.Children.Clear();
+        foreach (var g in now)
+        {
+            var refuse = new Button { Content = "거절", HorizontalAlignment = HorizontalAlignment.Stretch };
+            var allow = new Button { Content = "허용", Classes = { "primary" }, HorizontalAlignment = HorizontalAlignment.Stretch };
+            refuse.Click += (_, _) => session.Answer(g.Id, false);
+            allow.Click += (_, _) => session.Answer(g.Id, true);
+            Grid.SetColumn(allow, 1);
+            Guests.Children.Add(new Border
+            {
+                Classes = { "card" }, Padding = new Thickness(16),
+                Child = new StackPanel
+                {
+                    Spacing = 12,
+                    Children =
+                    {
+                        RowBody(Glyph(g.Platform == "android" ? "IconPhone" : "IconWindow", 20, "Highlight"), g.Name, "방에 들어오려고 합니다", null),
+                        new TextBlock { Classes = { "small", "wrap" }, Text = "모르는 기기면 거절하세요. 거절하면 초대도 닫힙니다." },
+                        new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 8, Children = { refuse, allow } },
+                    },
+                },
+            });
+        }
+        Guests.IsVisible = now.Count > 0;
     }
 
     void RefreshLobby()
     {
+        EvictedCard.IsVisible = session.EvictedFrom is not null;
+        EvictedText.Text = $"“{session.EvictedFrom}” 방에서 내보내졌습니다. 다시 들어가려면 새 초대가 필요합니다.";
+        joinNote.IsVisible = joining && session.Node.WaitingForAnswer;
         // While a code is checked the list must not move under the user.
         if (joining) return;
         shownRooms = session.Node.NearbyRooms;
@@ -252,8 +297,15 @@ public partial class MainWindow : Window
         Pause.Content = paused ? "다시 공유" : "일시정지";
 
         Devices.Children.Clear();
-        Devices.Children.Add(DeviceRow(session.Node.DeviceName, "이 기기", "windows", true));
-        foreach (var m in members) Devices.Children.Add(DeviceRow(m.Name, "연결됨", m.Platform, false));
+        Devices.Children.Add(DeviceRow(session.Node.DeviceName, "이 기기", "windows", true, null));
+        foreach (var d in session.Node.Devices)
+        {
+            var sure = removing == d.Id;
+            var remove = new Button { Classes = { sure ? "danger" : "plain" }, Content = sure ? "정말 내보내기" : "내보내기", VerticalAlignment = VerticalAlignment.Center };
+            remove.Click += (_, _) => RemoveDevice(d.Id);
+            Avalonia.Automation.AutomationProperties.SetName(remove, $"{d.Name} {remove.Content}");
+            Devices.Children.Add(DeviceRow(d.Name, sure ? "다시 초대해야 들어올 수 있습니다" : d.Connected ? "연결됨" : "연결 안 됨", d.Platform, false, remove));
+        }
 
         var history = session.Node.History;
         NoClips.IsVisible = history.Count == 0;
@@ -268,6 +320,22 @@ public partial class MainWindow : Window
             row.Click += (_, _) => CopyAgain(clip);
             Clips.Children.Add(row);
         }
+    }
+
+    /// <summary>The first click asks, the second one does it.</summary>
+    void RemoveDevice(Guid id)
+    {
+        if (removing == id)
+        {
+            removing = null;
+            session.Remove(id);
+        }
+        else
+        {
+            removing = id;
+            DispatcherTimer.RunOnce(() => { if (removing == id) { removing = null; Refresh(); } }, TimeSpan.FromSeconds(5));
+        }
+        Refresh();
     }
 
     string? shownTicket;
@@ -288,7 +356,7 @@ public partial class MainWindow : Window
         KeepOpen.IsChecked = invite.Standing;
         InviteNote.Text = invite.Until is { } until
             ? $"{Math.Max(1, (int)Math.Ceiling((until - DateTimeOffset.Now).TotalMinutes))}분 뒤 저절로 닫힙니다. 들어온 기기는 그대로 남습니다."
-            : "닫을 때까지 같은 코드로 들어올 수 있습니다. 열려 있는 동안 같은 와이파이의 누구나 방 이름과 이 기기 이름을 볼 수 있습니다.";
+            : "닫을 때까지 같은 코드를 쓸 수 있고, 새 기기는 여기서 허용해야 들어옵니다. 열려 있는 동안 같은 와이파이의 누구나 방 이름과 이 기기 이름을 볼 수 있습니다.";
     }
 
     static readonly ConditionalWeakTable<ClipContent, Bitmap> thumbnails = [];
@@ -329,11 +397,11 @@ public partial class MainWindow : Window
             : passed.TotalDays < 1 ? $"{(int)passed.TotalHours}시간 전" : at.LocalDateTime.ToString("M월 d일");
     }
 
-    static Border DeviceRow(string name, string note, string platform, bool first) => new()
+    static Border DeviceRow(string name, string note, string platform, bool first, Control? end) => new()
     {
         MinHeight = 48, Padding = new Thickness(16, 8),
         BorderBrush = Res<IBrush>("LineQuiet"), BorderThickness = new Thickness(0, first ? 0 : 1, 0, 0),
-        Child = RowBody(Glyph(platform == "android" ? "IconPhone" : "IconWindow", 20, "Muted"), name, null, new TextBlock { Text = note, Classes = { "small" }, VerticalAlignment = VerticalAlignment.Center }),
+        Child = RowBody(Glyph(platform == "android" ? "IconPhone" : "IconWindow", 20, "Muted"), name, note, end),
     };
 
     static Button Row(Control icon, string title, string note, bool first, string? action = null)

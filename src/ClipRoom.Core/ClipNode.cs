@@ -9,6 +9,9 @@ public sealed record NodeOptions
     public required Guid DeviceId { get; init; }
     public required string DeviceName { get; init; }
     public required string Platform { get; init; }
+    /// <summary>From <see cref="Primitives.NewIdentity"/>; made anew when null.</summary>
+    public byte[]? Secret { get; init; }
+    public byte[]? PublicKey { get; init; }
     public int UdpPort { get; init; } = 47810;
     public int TcpPort { get; init; } = 47811;
     public bool Broadcast { get; init; } = true;
@@ -22,7 +25,11 @@ public sealed record NearbyRoom(Guid Invite, string Name, string Host, bool Stan
     public int CodeLength => Standing ? InviteCode.StandingLength : InviteCode.Length;
 }
 public sealed record Member(Guid Id, string Name, string Platform);
-public enum JoinResult { Joined, WrongCode, Unreachable }
+/// <summary>Any device of this room, also one that is off.</summary>
+public sealed record RoomDevice(Guid Id, string Name, string Platform, bool Connected);
+/// <summary>A device that has the code and waits for someone to say yes.</summary>
+public sealed record Guest(Guid Id, string Name, string Platform);
+public enum JoinResult { Joined, WrongCode, Unreachable, Refused, NoAnswer }
 
 /// <summary>
 /// This device in the network. Outside a room it lists rooms that are inviting; inside one it keeps a direct
@@ -32,10 +39,30 @@ public enum JoinResult { Joined, WrongCode, Unreachable }
 public sealed class ClipNode : IDisposable
 {
     const int HistorySize = 20;
-    static readonly TimeSpan SightingLife = TimeSpan.FromSeconds(14);
+    /// <summary>Long, as Wi-Fi may drop several packets in a row and a room must not vanish while its code is typed.</summary>
+    static readonly TimeSpan SightingLife = TimeSpan.FromSeconds(30);
 
     sealed record Seen(NearbyRoom Room, int Port, IPEndPoint From, long At);
-    sealed record Attempt(Guid Invite, byte[] Key, TaskCompletionSource<(JoinResult, Room?)> Done);
+    static readonly TimeSpan AnswerTime = TimeSpan.FromSeconds(60);
+    const int MaxGuests = 4;
+
+    sealed class Attempt(Guid invite, byte[] key)
+    {
+        public Guid Invite => invite;
+        public byte[] Key => key;
+        public TaskCompletionSource<(JoinResult, Room?)> Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        /// <summary>Connections on which the host said that it is asking its user.</summary>
+        public int Waiting;
+        /// <summary>Connections the host closed without a word.</summary>
+        public int Closed;
+    }
+
+    sealed class Asking(Guest guest)
+    {
+        public Guest Guest => guest;
+        public TaskCompletionSource<bool> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Connections;
+    }
 
     readonly NodeOptions options;
     readonly Guid session = Guid.NewGuid();
@@ -47,14 +74,17 @@ public sealed class ClipNode : IDisposable
 
     readonly Dictionary<Guid, Seen> invites = [];
     readonly Dictionary<Guid, PeerLink> links = [];
+    readonly Dictionary<Guid, Asking> guests = [];
     readonly HashSet<Guid> dialing = [];
+    readonly byte[] secret, publicKey;
     readonly HashSet<IPEndPoint> knocking = [];
     readonly Dictionary<IPEndPoint, long> answered = [];
     readonly List<Clip> history = [];
     IReadOnlyList<NearbyRoom> lastNearby = [];
     string name;
     IPEndPoint? manual;
-    Room? room;
+    Membership? membership;
+    Room? room => membership?.Room;
     CancellationTokenSource roomStop = new();
     Invite? invite;
     readonly SemaphoreSlim hurry = new(0, 1);
@@ -66,11 +96,18 @@ public sealed class ClipNode : IDisposable
     public event Action? Changed;
     /// <summary>Another device copied something: put it on this clipboard.</summary>
     public event Action<Clip>? ClipReceived;
+    /// <summary><see cref="Membership"/> changed: save it.</summary>
+    public event Action? MembershipChanged;
+    /// <summary>Someone with the right code wants to come in: ask, then call <see cref="Answer"/>.</summary>
+    public event Action<Guest>? GuestArrived;
+    /// <summary>Another member removed this device from the room.</summary>
+    public event Action<Room>? Evicted;
 
     public ClipNode(NodeOptions options)
     {
         this.options = options;
         name = options.DeviceName;
+        (secret, publicKey) = options is { Secret: { } s, PublicKey: { } p } ? (s, p) : Primitives.NewIdentity();
         listener = Listen(options);
         tcpPort = ((IPEndPoint)listener.LocalEndPoint!).Port;
         try { discovery = new Discovery(options.Bind, options.UdpPort, options.Broadcast); }
@@ -109,6 +146,11 @@ public sealed class ClipNode : IDisposable
     public static string? LocalAddress => Discovery.LocalAddress();
 
     public Room? Room { get { lock (gate) return room; } }
+    public Membership? Membership { get { lock (gate) return membership; } }
+
+    public IReadOnlyList<Guest> Guests { get { lock (gate) return [.. guests.Values.Select(g => g.Guest)]; } }
+    /// <summary>The code was right and the other device is asking its user.</summary>
+    public bool WaitingForAnswer { get { lock (gate) return attempt?.Waiting > 0; } }
 
     /// <summary>The invite this device shows at the moment, if it is still open.</summary>
     public Invite? Invite { get { lock (gate) return OpenInvite(); } }
@@ -120,6 +162,16 @@ public sealed class ClipNode : IDisposable
     public IReadOnlyList<Member> Members
     {
         get { lock (gate) return [.. links.Values.Select(l => new Member(l.Peer.Device, l.Peer.Name, l.Peer.Platform)).OrderBy(m => m.Name, StringComparer.CurrentCulture)]; }
+    }
+
+    /// <summary>The other devices of the room, connected ones first.</summary>
+    public IReadOnlyList<RoomDevice> Devices
+    {
+        get
+        {
+            lock (gate) return [.. (membership?.Known ?? []).Select(k => new RoomDevice(k.Id, k.Name, k.Platform, links.ContainsKey(k.Id)))
+                .OrderByDescending(d => d.Connected).ThenBy(d => d.Name, StringComparer.CurrentCulture)];
+        }
     }
 
     public IReadOnlyList<NearbyRoom> NearbyRooms { get { lock (gate) return Nearby(); } }
@@ -145,12 +197,107 @@ public sealed class ClipNode : IDisposable
 
     // ---- Room ----
 
-    /// <summary>Enter a room whose key is known: one just created, just joined, or saved last time.</summary>
-    public void Enter(Room next)
+    /// <summary>Enter a room whose key is known: one just created or just joined.</summary>
+    public void Enter(Room next) => Enter(Core.Membership.Of(next));
+
+    /// <summary>The same for the room saved last time.</summary>
+    public void Enter(Membership saved)
     {
         Leave();
-        lock (gate) room = next;
+        lock (gate) membership = saved;
         Hurry();
+        MembershipChanged?.Invoke();
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Takes a device out of the room. The others get a new key, at once or when they are back; the removed one is told
+    /// to leave, and if it does not, its key opens nothing any more. Open invites end, as it may know the code.
+    /// </summary>
+    public void Remove(Guid device)
+    {
+        List<PeerLink> open;
+        MoveMessage move;
+        lock (gate)
+        {
+            if (membership?.Find(device) is not { } target) return;
+            membership = membership.Without(target);
+            move = membership.Describe(new KnownDevice(options.DeviceId, name, options.Platform, publicKey));
+            open = Detach();
+        }
+        var body = JsonSerializer.SerializeToUtf8Bytes(move, Json.Default.MoveMessage);
+        foreach (var link in open)
+            _ = link.Peer.Device == device ? link.FinishAsync(FrameType.Removed) : link.FinishAsync(FrameType.Move, body);
+        MovedOn();
+    }
+
+    /// <summary>Everything that belongs to the key used so far ends. Call it locked; the caller closes the links.</summary>
+    List<PeerLink> Detach()
+    {
+        List<PeerLink> open = [.. links.Values];
+        invite = null;
+        foreach (var asking in guests.Values) asking.Answer.TrySetResult(false);
+        guests.Clear();
+        links.Clear();
+        dialing.Clear();
+        roomStop.Cancel();
+        roomStop = new CancellationTokenSource();
+        return open;
+    }
+
+    void MovedOn()
+    {
+        Hurry();
+        MembershipChanged?.Invoke();
+        Changed?.Invoke();
+    }
+
+    void OnMoved(PeerLink link, MoveMessage move)
+    {
+        List<PeerLink> open;
+        lock (gate)
+        {
+            if (!IsCurrent(link) || membership!.MoveTo(move, new KnownDevice(options.DeviceId, name, options.Platform, publicKey)) is not { } next) return;
+            membership = next;
+            open = Detach();
+        }
+        foreach (var old in open) old.Dispose();
+        MovedOn();
+    }
+
+    void OnRemoved(PeerLink link)
+    {
+        Room left;
+        lock (gate)
+        {
+            if (!IsCurrent(link)) return;
+            left = room!;
+        }
+        Leave();
+        Evicted?.Invoke(left);
+    }
+
+    void OnPeerLeft(PeerLink link)
+    {
+        lock (gate)
+        {
+            if (!IsCurrent(link)) return;
+            membership = membership!.Forget(link.Peer.Device);
+        }
+        MembershipChanged?.Invoke();
+    }
+
+    bool IsCurrent(PeerLink link) => links.TryGetValue(link.Peer.Device, out var known) && known == link;
+
+    /// <summary>Let a waiting guest in, or not. A refusal also ends the invite: someone has the code who should not.</summary>
+    public void Answer(Guid guest, bool allow)
+    {
+        lock (gate)
+        {
+            if (!guests.Remove(guest, out var asking)) return;
+            asking.Answer.TrySetResult(allow);
+            if (!allow) invite = null;
+        }
         Changed?.Invoke();
     }
 
@@ -193,12 +340,19 @@ public sealed class ClipNode : IDisposable
     async Task<(JoinResult Result, Room? Room)> JoinAsync(Guid target, string code, Ticket? ticket, TimeSpan? timeout)
     {
         var key = await Task.Run(() => InviteCode.DeriveKey(code, target));
-        var mine = new Attempt(target, key, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        var mine = new Attempt(target, key);
         lock (gate) attempt = mine;
         var until = Environment.TickCount64 + (long)(timeout ?? TimeSpan.FromSeconds(12)).TotalMilliseconds;
         IPEndPoint? host = null;
-        while (!mine.Done.Task.IsCompleted && Environment.TickCount64 < until)
+        while (!mine.Done.Task.IsCompleted && (Volatile.Read(ref mine.Waiting) > 0 || Environment.TickCount64 < until))
         {
+            if (Volatile.Read(ref mine.Waiting) > 0)
+            {
+                // One connection is enough now. If it breaks, there is some time left to try again.
+                until = Math.Max(until, Environment.TickCount64 + 5000);
+                await Task.WhenAny(mine.Done.Task, Task.Delay(500));
+                continue;
+            }
             Seen? seen;
             lock (gate) invites.TryGetValue(target, out seen);
             if (seen is null && ticket?.Host is { } ip)
@@ -223,7 +377,8 @@ public sealed class ClipNode : IDisposable
         return (result, joined);
     }
 
-    public void Leave()
+    /// <param name="forGood">False when only the app closes: the others keep this device on their list.</param>
+    public void Leave(bool forGood = true)
     {
         List<PeerLink> open;
         Room left;
@@ -231,18 +386,14 @@ public sealed class ClipNode : IDisposable
         {
             if (room is null) return;
             left = room;
-            room = null;
-            invite = null;
+            membership = null;
             current = null;
             history.Clear();
-            open = [.. links.Values];
-            links.Clear();
-            dialing.Clear();
-            roomStop.Cancel();
-            roomStop = new CancellationTokenSource();
+            open = Detach();
         }
-        foreach (var link in open) _ = link.SayByeAsync();
+        foreach (var link in open) _ = link.FinishAsync(forGood ? FrameType.Left : FrameType.Bye);
         discovery.Broadcast(Packet.Seal(left, new MemberBeacon(options.DeviceId, tcpPort, Bye: true)));
+        if (forGood) MembershipChanged?.Invoke();
         Changed?.Invoke();
     }
 
@@ -289,7 +440,7 @@ public sealed class ClipNode : IDisposable
     {
         lock (gate)
         {
-            if (!links.TryGetValue(link.Peer.Device, out var known) || known != link) return;
+            if (!IsCurrent(link)) return;
             if (current is not null && clip.Stamp.CompareTo(current.Stamp) <= 0) return;
             Remember(clip);
         }
@@ -385,6 +536,7 @@ public sealed class ClipNode : IDisposable
         var changed = false;
         Packet? reply = null;
         MemberBeacon? member = null;
+        Room? with = null;
         Guid? knock = null;
         Invite? asked = null;
         lock (gate)
@@ -404,19 +556,20 @@ public sealed class ClipNode : IDisposable
                 case "knock" when packet is { Port: > 0 and <= 65535 }:
                     if (OpenInvite() is { TakesGuests: true } open && open.Id == packet.Invite) asked = open;
                     break;
-                case "room" when room is not null:
-                    member = packet.Open(room);
-                    if (member is null || member.Device == options.DeviceId || member.Bye || member.Port is < 1 or > 65535 || links.ContainsKey(member.Device)) { member = null; break; }
+                case "room" when membership is not null:
+                    // An old key: a device that was off when the room moved on, or one that was removed.
+                    with = membership.Past.Prepend(membership.Room).FirstOrDefault(r => (member = packet.Open(r)) is not null);
+                    if (with is null || member is null || member.Device == options.DeviceId || member.Bye || member.Port is < 1 or > 65535 || links.ContainsKey(member.Device)) { member = null; break; }
                     // Answer straight back. A firewall that blocks strangers still lets in the reply to its
                     // own broadcast, so this is how a device behind one gets found.
-                    if (MayAnswer(from)) reply = Here(room);
+                    if (MayAnswer(from)) reply = Here(with);
                     break;
             }
         }
         if (reply is not null) discovery.SendTo(reply, from);
         if (knock is { } on) Knock(on, from);
         if (asked is not null) DialNewcomer(asked, new IPEndPoint(from.Address, packet.Port));
-        if (member is not null) Dial(member, from);
+        if (member is not null) Dial(member, with!, from);
         if (changed) Changed?.Invoke();
     }
 
@@ -434,29 +587,61 @@ public sealed class ClipNode : IDisposable
     {
         try
         {
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-            limit.CancelAfter(5000);
-            using var socket = await ConnectTo(new IPEndPoint(host.From.Address, host.Port), limit.Token);
-            await AskIn(socket, mine, dialed: true, limit.Token);
+            int closed;
+            do
+            {
+                closed = Volatile.Read(ref mine.Closed);
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                limit.CancelAfter(5000);
+                using var socket = await ConnectTo(new IPEndPoint(host.From.Address, host.Port), limit.Token);
+                await AskIn(socket, mine, dialed: true, limit);
+            }
+            while (Volatile.Read(ref mine.Closed) > closed && !mine.Done.Task.IsCompleted);
         }
         catch { /* tried again until the time is up */ }
     }
 
-    static async Task AskIn(Socket socket, Attempt mine, bool dialed, CancellationToken ct)
+    async Task AskIn(Socket socket, Attempt mine, bool dialed, CancellationTokenSource limit)
     {
-        if (mine.Done.Task.IsCompleted) return;
+        if (mine.Done.Task.IsCompleted || Volatile.Read(ref mine.Waiting) > 0) return;
+        var ct = limit.Token;
         using var channel = await SecureChannel.OpenInviteAsync(socket, mine.Key, dialed, ct);
-        await channel.SendAsync(FrameType.Knock, default, ct);
+        string myName;
+        lock (gate) myName = name;
+        await channel.SendAsync(FrameType.Knock, JsonSerializer.SerializeToUtf8Bytes(new KnockMessage(options.DeviceId, myName, options.Platform), Json.Default.KnockMessage), ct);
+        var waiting = false;
         try
         {
-            var (type, body) = await channel.ReceiveAsync(ct);
-            if (type != FrameType.Welcome || JsonSerializer.Deserialize(body.Span, Json.Default.WelcomeMessage) is not { } welcome) return;
-            mine.Done.TrySetResult((JoinResult.Joined, new Room(welcome.Name, welcome.Key)));
+            while (true)
+            {
+                var (type, body) = await channel.ReceiveAsync(ct);
+                switch (type)
+                {
+                    case FrameType.Wait when !waiting:
+                        waiting = true;
+                        Interlocked.Increment(ref mine.Waiting);
+                        limit.CancelAfter(AnswerTime + TimeSpan.FromSeconds(5));
+                        Changed?.Invoke();
+                        break;
+                    case FrameType.Welcome when JsonSerializer.Deserialize(body.Span, Json.Default.WelcomeMessage) is { } welcome:
+                        mine.Done.TrySetResult((JoinResult.Joined, new Room(welcome.Name, welcome.Key, welcome.Epoch)));
+                        return;
+                    case FrameType.Refused:
+                        mine.Done.TrySetResult((body.Length > 0 ? JoinResult.NoAnswer : JoinResult.Refused, null));
+                        return;
+                    default: return;
+                }
+            }
         }
-        // The host hangs up without a word when the code is wrong.
-        catch (Exception e) when (e is WrongKeyException or EndOfStreamException or IOException { InnerException: SocketException { SocketErrorCode: SocketError.ConnectionReset } })
+        // The host hangs up without a word when the code is wrong. A network that breaks looks the same, so it counts
+        // only the second time, and not while the host is asking its user on another connection.
+        catch (Exception e) when (!waiting && e is WrongKeyException or EndOfStreamException or IOException { InnerException: SocketException { SocketErrorCode: SocketError.ConnectionReset } })
         {
-            mine.Done.TrySetResult((JoinResult.WrongCode, null));
+            if (Interlocked.Increment(ref mine.Closed) >= 2 && Volatile.Read(ref mine.Waiting) == 0) mine.Done.TrySetResult((JoinResult.WrongCode, null));
+        }
+        finally
+        {
+            if (waiting) { Interlocked.Decrement(ref mine.Waiting); Changed?.Invoke(); }
         }
     }
 
@@ -481,16 +666,58 @@ public sealed class ClipNode : IDisposable
 
     async Task LetIn(Socket socket, Invite open, bool dialed, CancellationToken ct)
     {
-        Room? target;
         using var channel = await SecureChannel.OpenInviteAsync(socket, open.Key, dialed, ct);
         // Nothing is sent before the other side has proved the code, so there is nothing to collect here.
-        try { if ((await channel.ReceiveAsync(ct)).Type != FrameType.Knock) return; }
+        KnockMessage? knock;
+        try
+        {
+            var (type, body) = await channel.ReceiveAsync(ct);
+            knock = type == FrameType.Knock ? JsonSerializer.Deserialize(body.Span, Json.Default.KnockMessage) : null;
+        }
         catch (WrongKeyException) { open.Failed(); throw; }
-        lock (gate) target = OpenInvite() == open && open.TakesGuests ? room : null;
-        if (target is null) return;
-        await channel.SendAsync(FrameType.Welcome, JsonSerializer.SerializeToUtf8Bytes(new WelcomeMessage(target.Name, target.Key), Json.Default.WelcomeMessage), ct);
-        // Let the newcomer read it and hang up first.
-        try { await channel.ReceiveAsync(ct); } catch { }
+        if (knock is null || knock.Device == default) return;
+
+        // The code alone does not open the door: it may have been seen by someone else.
+        Asking? asking;
+        Room target;
+        var isNew = false;
+        lock (gate)
+        {
+            if (OpenInvite() != open || !open.TakesGuests || room is null) return;
+            target = room;
+            if (!guests.TryGetValue(knock.Device, out asking))
+            {
+                if (guests.Count >= MaxGuests) return;
+                guests[knock.Device] = asking = new Asking(new Guest(knock.Device, Core.Room.CleanName(knock.Name ?? ""), knock.Platform ?? ""));
+                isNew = true;
+            }
+            asking.Connections++;
+        }
+        if (isNew) { GuestArrived?.Invoke(asking.Guest); Changed?.Invoke(); }
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        limit.CancelAfter(AnswerTime + TimeSpan.FromSeconds(10));
+        try
+        {
+            await channel.SendAsync(FrameType.Wait, default, limit.Token);
+            // The guest says nothing more, so this ends when it hangs up.
+            var gone = channel.ReceiveAsync(limit.Token);
+            await Task.WhenAny(asking.Answer.Task, gone, Task.Delay(AnswerTime, limit.Token));
+            if (gone.IsCompleted) { _ = gone.Exception; return; }
+            if (asking.Answer.Task is { IsCompletedSuccessfully: true, Result: true })
+            {
+                // Allowed a moment ago, but the room may have moved on since.
+                lock (gate) if (room != target) return;
+                await channel.SendAsync(FrameType.Welcome, JsonSerializer.SerializeToUtf8Bytes(new WelcomeMessage(target.Name, target.Key, target.Epoch), Json.Default.WelcomeMessage), limit.Token);
+            }
+            else await channel.SendAsync(FrameType.Refused, asking.Answer.Task.IsCompleted ? default : new byte[1], limit.Token);
+            // Let the newcomer read it and hang up first.
+            try { await gone.WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
+        }
+        finally
+        {
+            lock (gate) if (--asking.Connections == 0 && guests.TryGetValue(knock.Device, out var listed) && listed == asking) guests.Remove(knock.Device);
+            Changed?.Invoke();
+        }
     }
 
     static async Task<Socket> ConnectTo(IPEndPoint to, CancellationToken ct)
@@ -502,21 +729,19 @@ public sealed class ClipNode : IDisposable
 
     // ---- Connections ----
 
-    HelloMessage Me() => new(options.DeviceId, session, name, options.Platform);
+    HelloMessage Me() => new(options.DeviceId, session, name, options.Platform, publicKey);
 
     /// <summary>
     /// Both sides may dial, since either may be behind a firewall. The smaller id goes first and the
     /// other waits a moment, so normally only one connection is made.
     /// </summary>
-    void Dial(MemberBeacon to, IPEndPoint from)
+    void Dial(MemberBeacon to, Room target, IPEndPoint from)
     {
-        Room target;
         CancellationToken ct;
         bool wait;
         lock (gate)
         {
-            if (room is null || links.ContainsKey(to.Device) || !dialing.Add(to.Device)) return;
-            target = room;
+            if (!Uses(target) || links.ContainsKey(to.Device) || !dialing.Add(to.Device)) return;
             ct = roomStop.Token;
             wait = options.DeviceId.CompareTo(to.Device) > 0;
         }
@@ -531,12 +756,14 @@ public sealed class ClipNode : IDisposable
                 }
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 limit.CancelAfter(4000);
-                await Connect(await ConnectTo(new IPEndPoint(from.Address, to.Port), limit.Token), target, dialed: true, ct);
+                await Connect(await ConnectTo(new IPEndPoint(from.Address, to.Port), limit.Token), [target], dialed: true, ct);
             }
             catch { /* the next beacon tries again */ }
-            finally { lock (gate) if (room == target) dialing.Remove(to.Device); }
+            finally { lock (gate) if (!ct.IsCancellationRequested) dialing.Remove(to.Device); }
         });
     }
+
+    bool Uses(Room target) => membership is not null && (membership.Room == target || membership.Past.Contains(target));
 
     async Task AcceptLoop()
     {
@@ -563,47 +790,80 @@ public sealed class ClipNode : IDisposable
     async Task Accept(Socket socket)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-        limit.CancelAfter(5000);
+        // Longer than the dialing side waits: hanging up first would look like a refusal.
+        limit.CancelAfter(8000);
         var wantsInvite = await SecureChannel.WantsInviteAsync(socket, limit.Token);
-        Room? target;
+        Room[] accepted;
         Invite? open;
         Attempt? mine;
         CancellationToken ct;
-        lock (gate) (target, open, mine, ct) = (room, OpenInvite(), attempt, roomStop.Token);
-        if (!wantsInvite && target is not null) await Connect(socket, target, dialed: false, ct);
-        else if (wantsInvite && mine is not null) await AskIn(socket, mine, dialed: false, limit.Token);
+        lock (gate) (accepted, open, mine, ct) = (membership is null ? [] : [membership.Room, .. membership.Past], OpenInvite(), attempt, roomStop.Token);
+        if (!wantsInvite && accepted.Length > 0) await Connect(socket, accepted, dialed: false, ct);
+        else if (wantsInvite && mine is not null) await AskIn(socket, mine, dialed: false, limit);
         else if (wantsInvite && open is { TakesGuests: true }) await LetIn(socket, open, dialed: false, limit.Token);
         else socket.Dispose();
     }
 
-    async Task Connect(Socket socket, Room target, bool dialed, CancellationToken ct)
+    async Task Connect(Socket socket, IReadOnlyList<Room> keys, bool dialed, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(5000);
         HelloMessage me;
         lock (gate) me = Me();
-        Register(await PeerLink.OpenAsync(socket, target, me, dialed, limit.Token), target);
+        var link = await PeerLink.OpenAsync(socket, keys, me, secret, dialed, limit.Token);
+        if (Register(link)) return;
+        await HandOver(link);
     }
 
-    void Register(PeerLink link, Room target)
+    /// <summary>It came with an old key. The key of the device itself tells what to do: give it the new one, or send it away.</summary>
+    async Task HandOver(PeerLink link)
+    {
+        byte type;
+        byte[]? body = null;
+        lock (gate)
+        {
+            if (membership is null || !membership.Past.Contains(link.Room)) type = 0;
+            else if (membership.Known.Any(k => k.Is(link.Peer)))
+            {
+                type = FrameType.Move;
+                body = JsonSerializer.SerializeToUtf8Bytes(membership.Describe(new KnownDevice(options.DeviceId, name, options.Platform, publicKey)), Json.Default.MoveMessage);
+            }
+            else type = membership.Removed.Any(k => k.Is(link.Peer)) ? FrameType.Removed : (byte)0;
+        }
+        if (type == 0) { link.Dispose(); return; }
+        link.Start();
+        await link.FinishAsync(type, body);
+    }
+
+    /// <summary>False when the connection was not opened with the current key.</summary>
+    bool Register(PeerLink link)
     {
         PeerLink? old;
         Clip? latest;
+        bool news;
         lock (gate)
         {
-            if (room != target || link.Peer.Device == options.DeviceId) { link.Dispose(); return; }
+            if (room != link.Room) return false;
+            if (link.Peer.Device == options.DeviceId || membership!.Meet(link.Peer) is not { } met) { link.Dispose(); return true; }
             links.TryGetValue(link.Peer.Device, out old);
-            if (old is not null && !Replaces(link, old)) { link.Dispose(); return; }
+            if (old is not null && !Replaces(link, old)) { link.Dispose(); return true; }
+            news = met != membership;
+            membership = met;
             links[link.Peer.Device] = link;
             link.ClipArrived += OnClip;
             link.Closed += OnClosed;
+            link.Moved += OnMoved;
+            link.Removed += OnRemoved;
+            link.PeerLeft += OnPeerLeft;
             latest = current;
         }
         old?.Dispose();
         link.Start();
         // Bring the other side up to date; it ignores this if it has something newer.
         if (latest is not null) link.Send(latest);
+        if (news) MembershipChanged?.Invoke();
         Changed?.Invoke();
+        return true;
     }
 
     /// <summary>
@@ -621,7 +881,7 @@ public sealed class ClipNode : IDisposable
     {
         lock (gate)
         {
-            if (!links.TryGetValue(link.Peer.Device, out var known) || known != link) return;
+            if (!IsCurrent(link)) return;
             links.Remove(link.Peer.Device);
         }
         // Perhaps only the network blinked: look for it right away.
@@ -631,7 +891,7 @@ public sealed class ClipNode : IDisposable
 
     public void Dispose()
     {
-        Leave();
+        Leave(forGood: false);
         stop.Cancel();
         listener.Dispose();
         discovery.Dispose();

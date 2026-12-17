@@ -16,18 +16,48 @@ public sealed class ClipSession : IDisposable
     {
         store = new StateStore(statePath);
         state = store.Load();
-        var options = new NodeOptions { DeviceId = state.DeviceId, DeviceName = state.DeviceName ?? defaultName, Platform = platform };
+        if (state.Secret is null || state.PublicKey is null)
+        {
+            var (secret, publicKey) = Primitives.NewIdentity();
+            store.Save(state = state with { Secret = secret, PublicKey = publicKey });
+        }
+        var options = new NodeOptions { DeviceId = state.DeviceId, DeviceName = state.DeviceName ?? defaultName, Platform = platform, Secret = state.Secret, PublicKey = state.PublicKey };
         Node = new ClipNode(adjust?.Invoke(options) ?? options);
         Node.Changed += () => Changed?.Invoke();
         Node.ClipReceived += clip => { if (!Paused) Apply?.Invoke(clip); };
         if (state.Room is { } room)
         {
-            Node.Enter(room);
+            Node.Enter(new Membership(room, state.Known, state.Removed, state.Past));
             if (state.Invite is { } open) _ = Node.InviteAsync(() => Invite.Reopen(open));
         }
+        Node.MembershipChanged += SaveMembership;
+        Node.Evicted += room => { EvictedFrom = room.Name; Evicted?.Invoke(); Changed?.Invoke(); };
         Node.SetAddress(ClipNode.ParseAddress(state.Address));
         Node.Start();
     }
+
+    /// <summary>The room this device was removed from, until it enters one again.</summary>
+    public string? EvictedFrom { get; private set; }
+    public event Action? Evicted;
+
+    void SaveMembership() => Update(s =>
+    {
+        // Read while the state is locked, so that the last one to save has the newest.
+        var m = Node.Membership;
+        if (m is not null) EvictedFrom = null;
+        return s with { Room = m?.Room, Known = [.. m?.Known ?? []], Removed = [.. m?.Removed ?? []], Past = [.. m?.Past ?? []], 
+            // It belongs to this key: a new one ends it.
+            Invite = m is not null && s.Room is { } before && before.Key.AsSpan().SequenceEqual(m.Room.Key) ? s.Invite : null };
+    });
+
+    /// <summary>Let a waiting device in, or not. A refusal ends the invite.</summary>
+    public void Answer(Guid guest, bool allow)
+    {
+        Node.Answer(guest, allow);
+        if (!allow) Update(s => s with { Invite = null });
+    }
+
+    public void Remove(Guid device) => Node.Remove(device);
 
     public bool Paused { get { lock (gate) return state.Paused; } }
     public string? Address { get { lock (gate) return state.Address; } }
@@ -68,9 +98,7 @@ public sealed class ClipSession : IDisposable
 
     public async Task CreateAsync(string name)
     {
-        var room = Room.Create(name);
-        Node.Enter(room);
-        Update(s => s with { Room = room, Invite = null });
+        Node.Enter(Room.Create(name));
         await Node.InviteAsync();
     }
 
@@ -78,7 +106,7 @@ public sealed class ClipSession : IDisposable
     public async Task InviteAsync(bool standing)
     {
         if (await Node.InviteAsync(standing) is not { } made) return;
-        Update(s => s with { Invite = standing ? new SavedInvite(made.Id, made.Code) : null });
+        Update(s => s with { Invite = standing && Node.Invite == made ? new SavedInvite(made.Id, made.Code) : null });
     }
 
     public void EndInvite()
@@ -89,16 +117,13 @@ public sealed class ClipSession : IDisposable
 
     public async Task<JoinResult> JoinAsync(NearbyRoom target, string code)
     {
-        var (result, room) = await Node.JoinAsync(target, code);
-        if (room is not null) Update(s => s with { Room = room, Invite = null });
-        return result;
+        return (await Node.JoinAsync(target, code)).Result;
     }
 
     public async Task<JoinResult> JoinAsync(Ticket ticket)
     {
         var (result, room) = await Node.JoinAsync(ticket);
         if (room is null) return result;
-        Update(s => s with { Room = room, Invite = null });
         // This network hides devices from each other, so remember where the host is.
         if (ticket.Host is { } host && !Node.Heard(ticket.Invite)) SetAddress($"{host}:{ticket.UdpPort}");
         return result;
@@ -107,7 +132,6 @@ public sealed class ClipSession : IDisposable
     public void Leave()
     {
         Node.Leave();
-        Update(s => s with { Room = null, Invite = null });
     }
 
     public void SetPaused(bool paused) => Update(s => s with { Paused = paused });

@@ -16,8 +16,9 @@
       </Button>
     </Grid>
 
-    <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer x:Name="Scroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
       <StackPanel Margin="24" Spacing="24">
+        <StackPanel x:Name="Guests" Spacing="8" />
         <Border x:Name="UpdateCard" Classes="card" Padding="16,12" IsVisible="False">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
             <StackPanel Spacing="4" VerticalAlignment="Center">
@@ -31,6 +32,7 @@
 
         <!-- Outside a room -->
         <StackPanel x:Name="Lobby" Spacing="32">
+          <Border x:Name="EvictedCard" Classes="notice" IsVisible="False"><TextBlock x:Name="EvictedText" Classes="small wrap" /></Border>
           <StackPanel Spacing="16">
             <TextBlock x:Name="LobbyTitle" Classes="h2" />
             <TextBlock x:Name="LobbyHint" Classes="small wrap" Text="같은 와이파이의 다른 기기에서 방을 만들거나 “기기 초대”를 누르면 여기에 나타납니다." />

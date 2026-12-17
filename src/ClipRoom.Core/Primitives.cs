@@ -17,6 +17,20 @@ static class Primitives
         ecdsa.ImportSubjectPublicKeyInfo(publicKey, out _);
         return ecdsa.VerifyData(data, signature, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
     }
+
+    /// <summary>The lasting key pair of a device, also ECDSA on P-256. The secret never leaves it.</summary>
+    public static (byte[] Secret, byte[] Public) NewIdentity()
+    {
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return (ecdsa.ExportPkcs8PrivateKey(), ecdsa.ExportSubjectPublicKeyInfo());
+    }
+
+    public static byte[] Sign(byte[] secret, byte[] data)
+    {
+        using var ecdsa = ECDsa.Create();
+        ecdsa.ImportPkcs8PrivateKey(secret, out _);
+        return ecdsa.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+    }
 }
 
 /// <summary>A P-256 key used for one connection and then forgotten.</summary>

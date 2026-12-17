@@ -13,17 +13,20 @@ public sealed class Room
 
     public string Name { get; }
     public byte[] Key { get; }
+    /// <summary>Grows each time a device is removed and the others move to a new key.</summary>
+    public int Epoch { get; }
 
     /// <summary>Separate keys for separate jobs, all from the room key.</summary>
     internal AesGcm BeaconKey { get; }
     internal byte[] DialKey { get; }
 
     [System.Text.Json.Serialization.JsonConstructor]
-    public Room(string name, byte[] key)
+    public Room(string name, byte[] key, int epoch = 0)
     {
         if (key.Length != KeySize) throw new ArgumentException("Bad room key.");
         Name = CleanName(name);
         Key = key;
+        Epoch = epoch;
         BeaconKey = new AesGcm(Derive("cliproom beacon"), 16);
         DialKey = Derive("cliproom dial");
     }
@@ -31,6 +34,9 @@ public sealed class Room
     byte[] Derive(string job) => HKDF.Expand(HashAlgorithmName.SHA256, Key, KeySize, Encoding.ASCII.GetBytes(job));
 
     public static Room Create(string name) => new(name, RandomNumberGenerator.GetBytes(KeySize));
+
+    /// <summary>The same room behind a new lock.</summary>
+    internal Room Rekeyed() => new(Name, RandomNumberGenerator.GetBytes(KeySize), Epoch + 1);
 
     public static string CleanName(string name)
     {
@@ -48,7 +54,8 @@ public sealed class Room
 public sealed class Invite
 {
     static readonly TimeSpan DefaultLife = TimeSpan.FromMinutes(10), LockTime = TimeSpan.FromMinutes(1);
-    const int MaxFailures = 10;
+    /// <summary>A wrong code is tried twice before the newcomer believes it.</summary>
+    const int MaxFailures = 20;
 
     public Guid Id { get; }
     public string Code { get; }

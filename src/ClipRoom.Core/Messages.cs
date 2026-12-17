@@ -6,15 +6,23 @@ namespace ClipRoom.Core;
 
 static class FrameType
 {
-    public const byte Hello = 1, Ping = 2, ClipStart = 3, ClipData = 4, Bye = 5, Knock = 6, Welcome = 7;
+    public const byte Hello = 1, Ping = 2, ClipStart = 3, ClipData = 4, Bye = 5, Knock = 6, Welcome = 7,
+        Wait = 8, Refused = 9, Left = 10, Move = 11, Removed = 12;
 }
 
-sealed record HelloMessage(Guid Device, Guid Session, string Name, string Platform);
+/// <param name="Signature">By the key of the device, over this very connection: see <see cref="PeerLink"/>.</param>
+sealed record HelloMessage(Guid Device, Guid Session, string Name, string Platform, byte[] PublicKey, byte[]? Signature = null);
+
+/// <summary>Who is asking to come in, for the person who decides.</summary>
+sealed record KnockMessage(Guid Device, string Name, string Platform);
 
 sealed record ClipStartMessage(long Time, Guid Origin, string OriginName, ClipKind Kind, int Size);
 
 /// <summary>The room itself, handed to a device that proved the invite code.</summary>
-sealed record WelcomeMessage(string Name, byte[] Key);
+sealed record WelcomeMessage(string Name, byte[] Key, int Epoch = 0);
+
+/// <summary>A device was removed: the new key, for those who stay, and who they are.</summary>
+sealed record MoveMessage(string Name, byte[] Key, int Epoch, KnownDevice[] Members, KnownDevice[] Removed, byte[][] Past);
 
 /// <summary>
 /// What goes over UDP. Strangers can read only this much:
@@ -24,7 +32,7 @@ sealed record WelcomeMessage(string Name, byte[] Key);
 /// </summary>
 sealed record Packet(string App, string Type, Guid Invite = default, string? Name = null, int Port = 0, bool Standing = false, string? Host = null, byte[]? Sealed = null)
 {
-    public const string AppId = "cliproom/1";
+    public const string AppId = "cliproom/2";
 
     public static Packet Seal(Room room, MemberBeacon beacon)
     {
@@ -52,6 +60,8 @@ sealed record MemberBeacon(Guid Device, int Port, bool Bye = false);
 [JsonSerializable(typeof(HelloMessage))]
 [JsonSerializable(typeof(ClipStartMessage))]
 [JsonSerializable(typeof(WelcomeMessage))]
+[JsonSerializable(typeof(KnockMessage))]
+[JsonSerializable(typeof(MoveMessage))]
 [JsonSerializable(typeof(Packet))]
 [JsonSerializable(typeof(MemberBeacon))]
 [JsonSerializable(typeof(SavedState))]

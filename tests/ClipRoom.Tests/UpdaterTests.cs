@@ -36,9 +36,9 @@ public sealed class UpdaterTests : IDisposable
 
     Updater Release(string version, byte[] exe, ECDsa? signer = null)
     {
-        files["ClipRoom.exe"] = exe;
-        files["update.txt"] = Encoding.UTF8.GetBytes($"{version}\n{Convert.ToHexString(SHA256.HashData(exe)).ToLower()}  ClipRoom.exe\n");
-        files["update.txt.sig"] = (signer ?? key).SignData(files["update.txt"], HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+        files[$"download/v{version}/ClipRoom.exe"] = exe;
+        files["latest/download/update.txt"] = Encoding.UTF8.GetBytes($"{version}\n{Convert.ToHexString(SHA256.HashData(exe)).ToLower()}  ClipRoom.exe\n");
+        files["latest/download/update.txt.sig"] = (signer ?? key).SignData(files["latest/download/update.txt"], HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
         return new Updater("ClipRoom.exe", url, key.ExportSubjectPublicKeyInfo());
     }
 
@@ -69,7 +69,7 @@ public sealed class UpdaterTests : IDisposable
 
         var updater = Release("99.0.0", [1, 2, 3]);
         var update = await updater.CheckAsync();
-        files["ClipRoom.exe"] = [6, 6, 6];
+        files["download/v99.0.0/ClipRoom.exe"] = [6, 6, 6];
         var path = Path.Combine(folder, "bad.exe");
         await Assert.ThrowsAsync<InvalidDataException>(() => updater.DownloadAsync(update!, path));
         Assert.Empty(Directory.GetFiles(folder));

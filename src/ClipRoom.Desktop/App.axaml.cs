@@ -34,6 +34,14 @@ public partial class App : Application
             }
             session.Apply += clip => { if (OperatingSystem.IsWindows()) clipboard?.Set(clip.Content, () => session.IsLatest(clip)); };
             session.Changed += RefreshSoon;
+            // Somebody waits at the door: the window comes up, also from the tray.
+            session.Node.GuestArrived += _ => Dispatcher.UIThread.Post(() =>
+            {
+                Bring();
+                window.ShowGuests();
+                window.Topmost = true;
+                window.Topmost = false;
+            });
             session.WatchForUpdates(new Updater("ClipRoom.exe"));
             window.Quit += () => { quitting = true; desktop.Shutdown(); };
             NetworkChange.NetworkAddressChanged += (_, _) => session.Node.Announce();
