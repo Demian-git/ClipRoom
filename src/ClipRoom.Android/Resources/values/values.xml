@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- Chalk, ground "black": values from the design tokens -->
+  <color name="bg">#000000</color>
+  <color name="surface1">#0B0C0E</color>
+  <color name="surface2">#141619</color>
+  <color name="surface3">#1D2024</color>
+  <color name="text">#F2F4F7</color>
+  <color name="muted">#A8B0B9</color>
+  <color name="faint">#737B84</color>
+  <color name="line">#24DCE4EC</color>
+  <color name="line_quiet">#14DCE4EC</color>
+  <color name="primary">#52BEF0</color>
+  <color name="on_primary">#0B0C0E</color>
+  <color name="highlight">#F8D35E</color>
+  <color name="positive">#86CF6A</color>
+  <color name="positive_tint">#2186CF6A</color>
+  <color name="warning">#FFA45E</color>
+  <color name="warning_tint">#21FFA45E</color>
+  <color name="danger">#FF6E71</color>
+
+  <style name="App" parent="@android:style/Theme.Material.NoActionBar">
+    <item name="android:windowBackground">@color/bg</item>
+    <item name="android:statusBarColor">@android:color/transparent</item>
+    <item name="android:navigationBarColor">@android:color/transparent</item>
+    <item name="android:colorAccent">@color/primary</item>
+    <item name="android:textColorHighlight">#4052BEF0</item>
+  </style>
+  <!-- Screens that only do one thing and close. -->
+  <style name="Invisible" parent="@android:style/Theme.Material.NoActionBar">
+    <item name="android:windowIsTranslucent">true</item>
+    <item name="android:windowBackground">@android:color/transparent</item>
+    <item name="android:windowAnimationStyle">@null</item>
+    <item name="android:backgroundDimEnabled">false</item>
+    <item name="android:statusBarColor">@android:color/transparent</item>
+    <item name="android:navigationBarColor">@android:color/transparent</item>
+  </style>
+
+  <string name="auto_share_label">ClipRoom 자동 공유</string>
+  <string name="auto_share_about">다른 앱에서 복사하면 바로 방의 기기들로 보냅니다.\n\n"복사" 버튼을 누른 순간만 알아차리고, 그때 클립보드를 읽습니다. 화면 내용은 읽거나 저장하지 않습니다.</string>
+  <string name="send_text">ClipRoom으로 보내기</string>
+  <string name="tile_send">클립보드 보내기</string>
+</resources>

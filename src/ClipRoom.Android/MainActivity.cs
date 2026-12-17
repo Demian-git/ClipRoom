@@ -1,0 +1,631 @@
+using System.Runtime.CompilerServices;
+using Android.Content;
+using Android.Content.PM;
+using Android.Graphics;
+using Android.OS;
+using Android.Provider;
+using Android.Text;
+using Android.Views;
+using Android.Views.InputMethods;
+using ClipRoom.Core;
+using static Android.Views.ViewGroup.LayoutParams;
+using ClipboardManager = Android.Content.ClipboardManager;
+using Uri = Android.Net.Uri;
+
+namespace ClipRoom.Droid;
+
+[Activity(Name = "app.cliproom.MainActivity", Label = "ClipRoom", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTask, WindowSoftInputMode = SoftInput.AdjustResize,
+    ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.SmallestScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.Keyboard | ConfigChanges.KeyboardHidden | ConfigChanges.UiMode)]
+public class MainActivity : Activity
+{
+    static readonly ConditionalWeakTable<ClipContent, Bitmap> thumbnails = [];
+    readonly Handler main = new(Looper.MainLooper!);
+    ClipSession session = null!;
+    ClipboardManager clipboard = null!;
+    Ui ui = null!;
+
+    View back = null!, gear = null!;
+    ImageView brand = null!;
+    TextView topTitle = null!;
+    LinearLayout lobby = null!, inside = null!, settings = null!;
+
+    TextView lobbyTitle = null!, lobbyHint = null!, joinError = null!, createError = null!, addressNote = null!;
+    LinearLayout rooms = null!, joinPanel = null!, addressPanel = null!;
+    EditText codeBox = null!, roomName = null!, address = null!;
+    Button join = null!, create = null!;
+
+    TextView roomTitle = null!, statusText = null!, code = null!, noClips = null!;
+    ImageView qr = null!;
+    CheckBox keepOpen = null!;
+    TextView inviteNote = null!, scanNote = null!;
+    View inviteCard = null!;
+    Button openInvite = null!, scan = null!;
+    string? shownTicket;
+    LinearLayout status = null!, devices = null!, clips = null!, todoSection = null!, todo = null!;
+    Button pause = null!;
+
+    LinearLayout updateCard = null!;
+    TextView updateTitle = null!, updateNote = null!, versionText = null!;
+    Button installUpdate = null!, checkUpdate = null!;
+    bool installing;
+
+    EditText deviceName = null!;
+    TextView localAddress = null!;
+    LinearLayout allSettings = null!;
+
+    bool inSettings, joining, refreshing;
+    Guid? selected;
+    IReadOnlyList<NearbyRoom> shownRooms = [];
+    ClipStamp? copiedRow;
+
+    protected override void OnCreate(Bundle? state)
+    {
+        base.OnCreate(state);
+        session = Hub.Session;
+        clipboard = (ClipboardManager)GetSystemService(ClipboardService)!;
+        ui = new Ui(this);
+        SetContentView(Build());
+        inSettings = state?.GetBoolean("settings") == true;
+        session.Changed += RefreshSoon;
+        if (Hub.InRoom) ClipService.Run(this);
+    }
+
+    protected override void OnSaveInstanceState(Bundle state)
+    {
+        base.OnSaveInstanceState(state);
+        state.PutBoolean("settings", inSettings);
+    }
+
+    protected override void OnDestroy()
+    {
+        session.Changed -= RefreshSoon;
+        base.OnDestroy();
+    }
+
+    protected override void OnResume()
+    {
+        base.OnResume();
+        clipboard.PrimaryClipChanged += OnCopied;
+        session.Node.Hurry();
+        Refresh();
+        Tick();
+    }
+
+    protected override void OnPause()
+    {
+        clipboard.PrimaryClipChanged -= OnCopied;
+        main.RemoveCallbacksAndMessages(null);
+        Volatile.Write(ref refreshing, false);
+        base.OnPause();
+    }
+
+    void Tick() => main.PostDelayed(() => { Refresh(); Tick(); }, 30_000);
+
+    void OnCopied(object? sender, EventArgs e) => Hub.SendClipboard(Hub.Why.Noticed);
+
+    public override void OnWindowFocusChanged(bool hasFocus)
+    {
+        base.OnWindowFocusChanged(hasFocus);
+        // Something may have been copied in another app before coming here.
+        if (hasFocus) Hub.SendClipboard(Hub.Why.Noticed);
+    }
+
+    // ---- Layout ----
+
+    View Build()
+    {
+        back = ui.IconButton(Resource.Drawable.ic_back, "뒤로", () => ShowSettings(false));
+        brand = new ImageView(this) { LayoutParameters = new LinearLayout.LayoutParams(ui.Dp(32), ui.Dp(32)) };
+        brand.SetImageResource(Resource.Drawable.ic_launcher_fg);
+        brand.SetScaleType(ImageView.ScaleType.CenterCrop);
+        (brand.ScaleX, brand.ScaleY) = (1.5f, 1.5f);
+        topTitle = Ui.Grow(ui.Text("ClipRoom", 17, bold: true));
+        gear = ui.IconButton(Resource.Drawable.ic_settings, "설정", () => ShowSettings(true));
+        var top = ui.Line(8, back, brand, topTitle, gear);
+        top.SetMinimumHeight(ui.Dp(56));
+        top.SetPadding(ui.Dp(20), ui.Dp(4), ui.Dp(8), ui.Dp(4));
+
+        BuildLobby();
+        BuildInside();
+        BuildSettings();
+        updateTitle = ui.Text("");
+        updateNote = ui.Small("");
+        installUpdate = ui.Button("업데이트", Ui.Kind.Outline, Install);
+        updateCard = ui.Card(ui.Line(12, Ui.Grow(ui.Stack(4, updateTitle, updateNote)), installUpdate));
+        updateCard.SetPadding(ui.Dp(16), ui.Dp(12), ui.Dp(16), ui.Dp(12));
+        var pages = ui.Stack(24, updateCard);
+        pages.SetPadding(ui.Dp(24), ui.Dp(16), ui.Dp(24), ui.Dp(32));
+        foreach (var page in new[] { lobby, inside, settings }) pages.AddView(page, new LinearLayout.LayoutParams(MatchParent, WrapContent));
+        var scroll = new ScrollView(this) { FillViewport = true, VerticalScrollBarEnabled = false };
+        scroll.AddView(pages, new ViewGroup.LayoutParams(MatchParent, WrapContent));
+
+        var root = new LinearLayout(this) { Orientation = Orientation.Vertical, FocusableInTouchMode = true };
+        root.AddView(top, new LinearLayout.LayoutParams(MatchParent, WrapContent));
+        root.AddView(scroll, new LinearLayout.LayoutParams(MatchParent, 0, 1));
+        root.SetOnApplyWindowInsetsListener(new Insets());
+        return root;
+    }
+
+    /// <summary>Android 15 draws apps under the system bars and the keyboard: keep clear of them.</summary>
+    sealed class Insets : Java.Lang.Object, View.IOnApplyWindowInsetsListener
+    {
+        public WindowInsets OnApplyWindowInsets(View view, WindowInsets insets)
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(30))
+            {
+                var edge = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout() | WindowInsets.Type.Ime());
+                view.SetPadding(edge.Left, edge.Top, edge.Right, edge.Bottom);
+            }
+            else
+#pragma warning disable CA1422
+                view.SetPadding(insets.SystemWindowInsetLeft, insets.SystemWindowInsetTop, insets.SystemWindowInsetRight, insets.SystemWindowInsetBottom);
+#pragma warning restore CA1422
+            return insets;
+        }
+    }
+
+    void BuildLobby()
+    {
+        lobbyTitle = ui.H2("");
+        lobbyHint = ui.Small("같은 와이파이의 다른 기기에서 방을 만들거나 “기기 초대”를 누르면 여기에 나타납니다.");
+        rooms = ui.Card();
+
+        codeBox = ui.Input("초대 코드", "초대 코드");
+        codeBox.InputType = InputTypes.ClassText | InputTypes.TextFlagCapCharacters | InputTypes.TextFlagNoSuggestions | InputTypes.TextVariationVisiblePassword;
+        codeBox.Typeface = Typeface.Monospace;
+        codeBox.ImeOptions = ImeAction.Go;
+        codeBox.TextChanged += (_, _) => 
+        {
+            Ui.Show(joinError, false);
+            join.Enabled = !joining && CodeComplete;
+            // The last character is as good as a tap.
+            if (CodeComplete) Join();
+        };
+        codeBox.EditorAction += (_, _) => Join();
+        join = ui.Button("들어가기", Ui.Kind.Primary, Join);
+        join.Enabled = false;
+        joinError = ui.Text("", 13, Resource.Color.danger);
+        Ui.Show(joinError, false);
+        joinPanel = ui.Stack(8, ui.Line(8, Ui.Grow(codeBox), join), joinError);
+        joinPanel.SetPadding(ui.Dp(16), ui.Dp(4), ui.Dp(16), ui.Dp(16));
+
+        roomName = ui.Input("방 이름", "방 이름");
+        roomName.Text = "우리집";
+        roomName.SetFilters([new InputFilterLengthFilter(Room.MaxNameLength)]);
+        roomName.ImeOptions = ImeAction.Done;
+        create = ui.Button("만들기", Ui.Kind.Outline, Create);
+        createError = ui.Text("", 13, Resource.Color.danger);
+        Ui.Show(createError, false);
+
+        address = ui.Input("192.168.0.10", "기기 주소");
+        address.InputType = InputTypes.ClassPhone;
+        address.Text = session.Address?.Replace(":47810", "") ?? "";
+        addressNote = ui.Small("");
+        Ui.Show(addressNote, false);
+        addressPanel = ui.Stack(8, ui.Small("공유기가 기기 찾기를 막고 있으면, 방에 있는 기기의 주소를 직접 입력하세요. 주소는 그 기기의 설정에 있습니다."),
+            ui.Line(8, Ui.Grow(address), ui.Button("찾기", Ui.Kind.Outline, Find)), addressNote);
+        Ui.Show(addressPanel, false);
+        var help = ui.Text("방이 안 보이나요?", 15, Resource.Color.muted);
+        help.SetPadding(0, ui.Dp(12), 0, ui.Dp(12));
+        help.Click += (_, _) => Ui.Show(addressPanel, addressPanel.Visibility != ViewStates.Visible);
+
+        scan = ui.Button("QR로 들어가기", Ui.Kind.Primary, Scan, Resource.Drawable.ic_qr);
+        scanNote = ui.Text("", 13, Resource.Color.danger);
+        Ui.Show(scanNote, false);
+        lobby = ui.Stack(32, ui.Stack(16, lobbyTitle, lobbyHint, rooms, scan, scanNote),
+            ui.Stack(8, ui.Label("새 방 만들기"), ui.Line(8, Ui.Grow(roomName), create), createError),
+            ui.Stack(0, help, addressPanel));
+    }
+
+    void BuildInside()
+    {
+        roomTitle = ui.H2("");
+        statusText = ui.Text("", 13);
+        status = ui.Line(8, statusText);
+        status.SetPadding(ui.Dp(8), ui.Dp(4), ui.Dp(8), ui.Dp(4));
+        var statusLine = new FrameLayout(this);
+        statusLine.AddView(status, new FrameLayout.LayoutParams(WrapContent, WrapContent));
+
+        var photo = ui.Button("사진 찍어 보내기", Ui.Kind.Primary, () => StartActivity(new Intent(this, typeof(CaptureActivity))), Resource.Drawable.ic_camera);
+
+        code = ui.Text("", 20, bold: true);
+        code.Typeface = Typeface.Create(Typeface.Monospace, TypefaceStyle.Bold);
+        code.SetTextIsSelectable(true);
+        qr = ui.Qr(140);
+        var beside = ui.Line(16, qr, Ui.Grow(ui.Stack(4, ui.Label("초대 코드"), code, ui.Small("폰은 ClipRoom으로 QR을 찍고, PC는 목록에서 방을 골라 이 코드를 치세요."))));
+        beside.SetGravity(GravityFlags.Top);
+        keepOpen = ui.Check("계속 열어두기", ShowInvite);
+        var close = ui.Text("초대 닫기", 15, Resource.Color.muted);
+        close.SetPadding(ui.Dp(8), ui.Dp(12), ui.Dp(8), ui.Dp(12));
+        close.Click += (_, _) => session.EndInvite();
+        inviteNote = ui.Small("");
+        inviteCard = ui.Card(ui.Stack(8, beside, ui.Line(8, Ui.Grow(keepOpen), close), inviteNote));
+        inviteCard.SetPadding(ui.Dp(16), ui.Dp(16), ui.Dp(16), ui.Dp(16));
+        openInvite = ui.Button("기기 초대", Ui.Kind.Outline, () => ShowInvite(false));
+
+        devices = ui.Card();
+        clips = ui.Card();
+        noClips = ui.Small("아무 기기에서나 글이나 이미지를 복사하면 모든 기기에 바로 들어옵니다.");
+        todo = ui.Card();
+        todoSection = ui.Stack(8, ui.Label("다른 앱을 쓰는 동안에도 공유하려면"), todo);
+        pause = ui.Button("", Ui.Kind.Outline, () => session.SetPaused(!session.Paused));
+        var leave = ui.Button("방 나가기", Ui.Kind.Danger, () => { Hub.Leave(); Refresh(); });
+
+        inside = ui.Stack(24, ui.Stack(8, roomTitle, statusLine), photo, openInvite, inviteCard, todoSection,
+            ui.Stack(8, ui.Label("최근 복사"), noClips, clips), ui.Stack(8, ui.Label("기기"), devices),
+            ui.Line(8, Ui.Grow(pause), Ui.Grow(leave)));
+    }
+
+    void BuildSettings()
+    {
+        deviceName = ui.Input("", "이 기기 이름");
+        deviceName.SetFilters([new InputFilterLengthFilter(Room.MaxNameLength)]);
+        localAddress = ui.Text("");
+        localAddress.Typeface = Typeface.Monospace;
+        localAddress.SetTextIsSelectable(true);
+        allSettings = ui.Card();
+        versionText = ui.Text(Updater.Current.ToString());
+        checkUpdate = ui.Button("새 버전 확인", Ui.Kind.Outline, Check);
+        settings = ui.Stack(24,
+            ui.Stack(8, ui.Label("이 기기 이름"), ui.Line(8, Ui.Grow(deviceName), ui.Button("저장", Ui.Kind.Outline, () =>
+            {
+                session.Rename(deviceName.Text ?? "");
+                deviceName.Text = session.Node.DeviceName;
+                HideKeyboard();
+                Hub.Say("저장했습니다");
+            }))),
+            ui.Stack(4, ui.Label("이 기기 주소"), localAddress, ui.Small("다른 기기에서 방이 안 보일 때 이 주소를 입력하세요.")),
+            ui.Stack(8, ui.Label("백그라운드 공유"), allSettings),
+            ui.Stack(8, ui.Label("버전"), ui.Line(8, Ui.Grow(versionText), checkUpdate)),
+            ui.Small("복사한 것을 보내는 다른 방법: 글을 선택하고 나오는 메뉴나 공유 메뉴에서 “ClipRoom으로 보내기”, 알림의 “복사한 것 보내기”, 빠른 설정의 “클립보드 보내기” 타일."));
+    }
+
+    // ---- Actions ----
+
+    void ShowSettings(bool on)
+    {
+        inSettings = on;
+        HideKeyboard();
+        if (on)
+        {
+            deviceName.Text = session.Node.DeviceName;
+            localAddress.Text = ClipNode.LocalAddress ?? "네트워크에 연결되지 않음";
+        }
+        Refresh();
+    }
+
+#pragma warning disable CS0672, CA1422 // the old back call still works everywhere
+    public override void OnBackPressed()
+    {
+        if (inSettings) ShowSettings(false); else base.OnBackPressed();
+    }
+#pragma warning restore CS0672, CA1422
+
+    async void Create()
+    {
+        create.Enabled = false;
+        Ui.Show(createError, false);
+        try
+        {
+            await session.CreateAsync(roomName.Text ?? "");
+            EnteredRoom();
+        }
+        catch (Exception e)
+        {
+            createError.Text = "방을 만들지 못했습니다: " + e.Message;
+            Ui.Show(createError, true);
+        }
+        create.Enabled = true;
+    }
+
+    async void ShowInvite(bool standing)
+    {
+        openInvite.Enabled = keepOpen.Enabled = false;
+        try { await session.InviteAsync(standing); }
+        catch (Exception e) { Hub.Say("초대를 열지 못했습니다: " + e.Message); }
+        openInvite.Enabled = keepOpen.Enabled = true;
+    }
+
+    void Scan()
+    {
+        Ui.Show(scanNote, false);
+        Scanner.Scan(this, async ticket =>
+        {
+            scan.Enabled = false;
+            var label = scan.TextFormatted;
+            scan.Text = "들어가는 중…";
+            var problem = "";
+            try
+            {
+                var result = await session.JoinAsync(ticket);
+                if (result == JoinResult.Joined) EnteredRoom();
+                else problem = result == JoinResult.WrongCode
+                    ? "이미 닫힌 초대입니다. 상대 기기에서 “기기 초대”를 다시 눌러 주세요."
+                    : "상대 기기와 연결하지 못했습니다. 두 기기가 같은 와이파이에 있는지 확인해 주세요.";
+            }
+            catch (Exception e) { problem = "오류가 나서 들어가지 못했습니다: " + e.Message; }
+            scan.Enabled = true;
+            scan.TextFormatted = label;
+            scanNote.Text = problem;
+            Ui.Show(scanNote, problem.Length > 0);
+        });
+    }
+
+    NearbyRoom? Selected => shownRooms.FirstOrDefault(r => r.Invite == selected);
+    bool CodeComplete => Selected is { } room && InviteCode.IsComplete(codeBox.Text ?? "", room);
+
+    async void Join()
+    {
+        var typed = codeBox.Text ?? "";
+        if (joining || !CodeComplete || Selected is not { } target) return;
+        joining = true;
+        join.Enabled = false;
+        join.Text = "확인 중…";
+        Ui.Show(joinError, false);
+        JoinResult? result = null;
+        var problem = "";
+        try { result = await session.JoinAsync(target, typed); }
+        catch (Exception e) { problem = "오류가 나서 들어가지 못했습니다: " + e.Message; }
+        joining = false;
+        join.Text = "들어가기";
+        if (result == JoinResult.Joined)
+        {
+            selected = null;
+            codeBox.Text = "";
+            EnteredRoom();
+            return;
+        }
+        joinError.Text = result switch
+        {
+            JoinResult.WrongCode => "코드가 맞지 않습니다. 방에 있는 기기의 화면에서 다시 확인해 주세요.",
+            JoinResult.Unreachable => "방의 기기와 연결하지 못했습니다. 그 기기가 켜져 있는지, 방화벽이 ClipRoom을 막지 않는지 확인해 주세요.",
+            _ => problem,
+        };
+        Ui.Show(joinError, true);
+        join.Enabled = true;
+        Refresh();
+    }
+
+    void EnteredRoom()
+    {
+        HideKeyboard();
+        Hub.Entered();
+        // The notification holds the send buttons.
+        if (OperatingSystem.IsAndroidVersionAtLeast(33) && !NotificationsOn) RequestPermissions([Android.Manifest.Permission.PostNotifications], 1);
+        Refresh();
+    }
+
+    async void Check()
+    {
+        checkUpdate.Enabled = false;
+        versionText.Text = $"{Updater.Current} · 확인 중…";
+        string result;
+        try { result = await session.CheckForUpdate(Hub.Updater) is { } found ? $"새 버전 {found.Version}이 있습니다" : "최신 버전입니다"; }
+        catch (InvalidDataException e) { result = e.Message; }
+        catch (Exception) { result = "확인하지 못했습니다"; }
+        versionText.Text = $"{Updater.Current} · {result}";
+        checkUpdate.Enabled = true;
+    }
+
+    async void Install()
+    {
+        if (installing || session.Newer is not { } update) return;
+        installing = true;
+        installUpdate.Enabled = false;
+        try
+        {
+            await Hub.InstallAsync(this, update, percent => main.Post(() => updateNote.Text = $"받는 중 {percent}%"));
+            updateNote.Text = "Android 안내에 따라 설치해 주세요.";
+        }
+        catch (Exception e) { updateNote.Text = $"업데이트하지 못했습니다: {e.Message}"; }
+        installUpdate.Enabled = true;
+        installing = false;
+    }
+
+    void Find()
+    {
+        var ok = session.SetAddress(address.Text ?? "");
+        addressNote.Text = ok ? "찾는 중입니다. 찾으면 위 목록에 나타납니다." : "192.168.0.10 같은 형식으로 입력해 주세요.";
+        addressNote.SetTextColor(ui.C(ok ? Resource.Color.muted : Resource.Color.danger));
+        Ui.Show(addressNote, true);
+        if (ok) HideKeyboard();
+    }
+
+    void HideKeyboard()
+    {
+        ((InputMethodManager)GetSystemService(InputMethodService)!).HideSoftInputFromWindow(Window!.DecorView.WindowToken, HideSoftInputFlags.None);
+        CurrentFocus?.ClearFocus();
+    }
+
+    void CopyAgain(Clip clip)
+    {
+        Hub.Put(clip.Content);
+        session.Copied(clip.Content);
+        copiedRow = session.Node.Latest?.Stamp;
+        Refresh();
+        main.PostDelayed(() => { copiedRow = null; Refresh(); }, 1500);
+    }
+
+    // ---- Permissions that keep sharing alive ----
+
+    bool NotificationsOn => ((NotificationManager)GetSystemService(NotificationService)!).AreNotificationsEnabled();
+    bool BatteryFree => ((PowerManager)GetSystemService(PowerService)!).IsIgnoringBatteryOptimizations(PackageName);
+
+    void FillTodo(LinearLayout card, bool onlyMissing)
+    {
+        card.RemoveAllViews();
+        void Item(int icon, string title, string note, bool done, Action open)
+        {
+            if (done && onlyMissing) return;
+            if (card.ChildCount > 0) card.AddView(ui.Rule());
+            var end = done ? (View)ui.Icon(Resource.Drawable.ic_check, 20, Resource.Color.positive) : ui.Text("켜기", 15, Resource.Color.primary, bold: true);
+            card.AddView(ui.Row(ui.Icon(icon), title, note, end, open));
+        }
+        Item(Resource.Drawable.ic_copy, "자동 공유", "다른 앱에서 복사하면 바로 보냅니다. 접근성 설정의 “설치된 앱”에서 ClipRoom 자동 공유를 켜세요." + (OperatingSystem.IsAndroidVersionAtLeast(33) ? "" : " Android 12 이하에서는 놓치는 앱이 있습니다."),
+            AutoShareService.IsOn(this), () => Open(new Intent(Settings.ActionAccessibilitySettings)));
+        Item(Resource.Drawable.ic_phone, "배터리 제한 해제", "화면이 꺼져 있어도 연결을 유지합니다.", BatteryFree,
+            () => Open(BatteryFree ? new Intent(Settings.ActionIgnoreBatteryOptimizationSettings) : new Intent(Settings.ActionRequestIgnoreBatteryOptimizations, Uri.Parse("package:" + PackageName))));
+        Item(Resource.Drawable.ic_text, "알림", "알림에서 복사한 것이나 사진을 바로 보냅니다.", NotificationsOn,
+            () => Open(new Intent(Settings.ActionAppNotificationSettings).PutExtra(Settings.ExtraAppPackage, PackageName)!));
+    }
+
+    void Open(Intent screen)
+    {
+        try { StartActivity(screen); } catch (ActivityNotFoundException) { Hub.Say("이 기기에는 그 설정 화면이 없습니다"); }
+    }
+
+    // ---- Drawing ----
+
+    void RefreshSoon()
+    {
+        if (Interlocked.Exchange(ref refreshing, true)) return;
+        main.Post(() => { Volatile.Write(ref refreshing, false); Refresh(); });
+    }
+
+    void Refresh()
+    {
+        var room = session.Node.Room;
+        Ui.Show(back, inSettings);
+        Ui.Show(settings, inSettings);
+        Ui.Show(brand, !inSettings);
+        Ui.Show(gear, !inSettings);
+        topTitle.Text = inSettings ? "설정" : "ClipRoom";
+        Ui.Show(lobby, !inSettings && room is null);
+        Ui.Show(inside, !inSettings && room is not null);
+        Ui.Show(updateCard, session.Newer is not null);
+        if (session.Newer is { } update && !installing && updateTitle.Text?.Contains(update.Version.ToString()) != true)
+        {
+            updateTitle.Text = $"새 버전 {update.Version}이 나왔습니다";
+            updateNote.Text = "방과 설정은 그대로 남습니다.";
+        }
+        if (inSettings) FillTodo(allSettings, onlyMissing: false);
+        else if (room is null) RefreshLobby();
+        else RefreshRoom(room);
+    }
+
+    void RefreshLobby()
+    {
+        // While a code is checked the list must not move under the user.
+        if (joining) return;
+        var now = session.Node.NearbyRooms;
+        if (now.All(r => r.Invite != selected)) selected = null;
+        lobbyTitle.Text = now.Count == 0 ? "주변에서 방을 찾고 있습니다" : $"주변에 방이 {now.Count}개 있습니다";
+        Ui.Show(lobbyHint, now.Count == 0);
+        Ui.Show(rooms, now.Count > 0);
+        // Rebuilding would close the keyboard, so only when the list differs.
+        if (now.SequenceEqual(shownRooms)) return;
+        shownRooms = now;
+        FillRooms();
+    }
+
+    void FillRooms()
+    {
+        var typing = codeBox.HasFocus;
+        rooms.RemoveAllViews();
+        foreach (var r in shownRooms)
+        {
+            if (rooms.ChildCount > 0) rooms.AddView(ui.Rule());
+            rooms.AddView(ui.Row(ui.Icon(Resource.Drawable.ic_window), r.Name, $"{r.Host}에서 초대 중", click: () =>
+            {
+                if (selected == r.Invite) return;
+                selected = r.Invite;
+                codeBox.Text = "";
+                codeBox.Hint = $"초대 코드 {r.CodeLength}자리";
+                FillRooms();
+                FocusCode();
+            }));
+            if (r.Invite == selected) rooms.AddView(joinPanel);
+        }
+        if (typing && selected is not null) FocusCode();
+    }
+
+    void FocusCode() => codeBox.Post(() =>
+    {
+        codeBox.RequestFocus();
+        ((InputMethodManager)GetSystemService(InputMethodService)!).ShowSoftInput(codeBox, ShowFlags.Implicit);
+    });
+
+    void RefreshRoom(Room room)
+    {
+        var members = session.Node.Members;
+        var paused = session.Paused;
+        roomTitle.Text = room.Name;
+        var good = !paused && members.Count > 0;
+        statusText.Text = "●  " + (paused ? "공유 일시정지" : members.Count == 0 ? "다른 기기를 기다리는 중" : $"기기 {members.Count + 1}대가 클립보드를 공유하는 중");
+        statusText.SetTextColor(ui.C(good ? Resource.Color.positive : Resource.Color.warning));
+        status.Background = ui.Box(good ? Resource.Color.positive_tint : Resource.Color.warning_tint, 4);
+        RefreshInvite();
+        // Yellow marks the one thing to look at: the code, as long as nobody else is here.
+        code.SetTextColor(ui.C(members.Count == 0 ? Resource.Color.highlight : Resource.Color.text));
+        pause.Text = paused ? "다시 공유" : "일시정지";
+
+        FillTodo(todo, onlyMissing: true);
+        Ui.Show(todoSection, todo.ChildCount > 0);
+
+        devices.RemoveAllViews();
+        devices.AddView(ui.Row(ui.Icon(Resource.Drawable.ic_phone), session.Node.DeviceName, null, ui.Small("이 기기")));
+        foreach (var m in members)
+        {
+            devices.AddView(ui.Rule());
+            devices.AddView(ui.Row(ui.Icon(m.Platform == "android" ? Resource.Drawable.ic_phone : Resource.Drawable.ic_window), m.Name, null, ui.Small("연결됨")));
+        }
+
+        var history = session.Node.History;
+        Ui.Show(noClips, history.Count == 0);
+        Ui.Show(clips, history.Count > 0);
+        clips.RemoveAllViews();
+        foreach (var clip in history)
+        {
+            if (clips.ChildCount > 0) clips.AddView(ui.Rule());
+            var done = copiedRow == clip.Stamp;
+            var end = ui.Icon(done ? Resource.Drawable.ic_check : Resource.Drawable.ic_copy, 16, done ? Resource.Color.positive : Resource.Color.faint);
+            clips.AddView(ui.Row(Picture(clip.Content), clip.Content.Preview(), $"{clip.OriginName} · {Ago(clip.At)}", end, () => CopyAgain(clip)));
+        }
+    }
+
+    void RefreshInvite()
+    {
+        var invite = session.Node.Invite;
+        var ticket = session.Node.Ticket;
+        Ui.Show(openInvite, invite is null);
+        Ui.Show(inviteCard, invite is not null);
+        if (invite is null || ticket is null) { shownTicket = null; return; }
+        if (shownTicket != ticket.ToString())
+        {
+            shownTicket = ticket.ToString();
+            ui.Fill(qr, ticket.Qr());
+        }
+        code.Text = InviteCode.Format(invite.Code);
+        keepOpen.Checked = invite.Standing;
+        inviteNote.Text = invite.Until is { } until
+            ? $"{Math.Max(1, (int)Math.Ceiling((until - DateTimeOffset.Now).TotalMinutes))}분 뒤 저절로 닫힙니다. 들어온 기기는 그대로 남습니다."
+            : "닫을 때까지 같은 코드로 들어올 수 있습니다. 열려 있는 동안 같은 와이파이의 누구나 방 이름과 이 기기 이름을 볼 수 있습니다.";
+    }
+
+    View Picture(ClipContent content)
+    {
+        if (content.Kind == ClipKind.Text) return ui.Icon(Resource.Drawable.ic_text);
+        if (!thumbnails.TryGetValue(content, out var small))
+        {
+            // Decoded once in the background; the row shows an icon until then.
+            Task.Run(() =>
+            {
+                if (Pictures.Thumbnail(content.Data, ui.Dp(40)) is not { } made) return;
+                thumbnails.AddOrUpdate(content, made);
+                RefreshSoon();
+            });
+            return ui.Icon(Resource.Drawable.ic_image);
+        }
+        var view = new ImageView(this) { LayoutParameters = new LinearLayout.LayoutParams(ui.Dp(40), ui.Dp(40)), ClipToOutline = true, Background = ui.Box(Resource.Color.surface2, 4) };
+        view.SetScaleType(ImageView.ScaleType.CenterCrop);
+        view.SetImageBitmap(small);
+        return view;
+    }
+
+    static string Ago(DateTimeOffset at)
+    {
+        var passed = DateTimeOffset.Now - at;
+        return passed.TotalMinutes < 1 ? "방금" : passed.TotalHours < 1 ? $"{(int)passed.TotalMinutes}분 전"
+            : passed.TotalDays < 1 ? $"{(int)passed.TotalHours}시간 전" : at.LocalDateTime.ToString("M월 d일");
+    }
+}

@@ -1,0 +1,175 @@
+using System.Buffers.Binary;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+
+namespace ClipRoom.Core;
+
+public sealed class WrongKeyException() : Exception("The other device uses a different key.");
+
+/// <summary>
+/// One encrypted TCP connection. Fresh P-256 keys are agreed per connection and mixed with a key both
+/// sides already have: the room key between members, or the stretched invite code for a newcomer.
+/// So recorded traffic stays closed even if that key leaks later. See docs/PROTOCOL.md.
+/// </summary>
+sealed class SecureChannel : IDisposable
+{
+    public const int MaxPlain = 64 * 1024;
+    const int TagSize = 16;
+    const int ProofSize = 32;
+    const int PrologueSize = 4 + 1 + Primitives.PointSize + ProofSize;
+    static readonly byte[] Magic = "CLRM"u8.ToArray();
+    const byte MemberMode = 1, InviteMode = 2;
+
+    readonly Socket socket;
+    readonly NetworkStream stream;
+    readonly AesGcm sendKey, receiveKey;
+    readonly SemaphoreSlim sendLock = new(1, 1);
+    readonly byte[] sendFrame = new byte[4 + MaxPlain + TagSize];
+    readonly byte[] receiveFrame = new byte[MaxPlain + TagSize];
+    readonly byte[] plain = new byte[MaxPlain];
+    ulong sent, received;
+
+    SecureChannel(Socket socket, NetworkStream stream, byte[] sendKey, byte[] receiveKey)
+    {
+        this.socket = socket;
+        this.stream = stream;
+        this.sendKey = new AesGcm(sendKey, TagSize);
+        this.receiveKey = new AesGcm(receiveKey, TagSize);
+    }
+
+    /// <summary>Between members. Whoever cannot prove the room key gets no answer at all, only a closed connection.</summary>
+    public static Task<SecureChannel> OpenMemberAsync(Socket socket, Room room, bool dialed, CancellationToken ct) =>
+        OpenAsync(socket, MemberMode, room.Key, room.DialKey, dialed, ct);
+
+    /// <summary>Between a newcomer and the host of an invite. The code is proved by the first frame, newcomer first.</summary>
+    public static Task<SecureChannel> OpenInviteAsync(Socket socket, byte[] inviteKey, bool dialed, CancellationToken ct) =>
+        OpenAsync(socket, InviteMode, inviteKey, null, dialed, ct);
+
+    /// <summary>What a dialing stranger wants, read without taking it off the socket.</summary>
+    public static async Task<bool> WantsInviteAsync(Socket socket, CancellationToken ct)
+    {
+        var head = new byte[5];
+        int got;
+        while ((got = await socket.ReceiveAsync(head, SocketFlags.Peek, ct)) < 5)
+        {
+            if (got == 0) throw new EndOfStreamException();
+            await Task.Delay(20, ct);
+        }
+        return head[4] == InviteMode;
+    }
+
+    static async Task<SecureChannel> OpenAsync(Socket socket, byte mode, byte[] sharedKey, byte[]? proofKey, bool dialed, CancellationToken ct)
+    {
+        socket.NoDelay = true;
+        var stream = new NetworkStream(socket, ownsSocket: false);
+        using var mine = new EphemeralKey();
+        var hello = new byte[PrologueSize];
+        Magic.CopyTo(hello, 0);
+        hello[4] = mode;
+        mine.WritePublic(hello.AsSpan(5));
+
+        var other = new byte[PrologueSize];
+        if (dialed)
+        {
+            Prove(proofKey, hello, []);
+            await stream.WriteAsync(hello, ct);
+            await stream.ReadExactlyAsync(other, ct);
+            Check(proofKey, other, mode, hello);
+        }
+        else
+        {
+            await stream.ReadExactlyAsync(other, ct);
+            Check(proofKey, other, mode, []);
+            Prove(proofKey, hello, other);
+            await stream.WriteAsync(hello, ct);
+        }
+
+        var secret = mine.Agree(other.AsSpan(5, Primitives.PointSize));
+        var (first, second) = dialed ? (hello, other) : (other, hello);
+        byte[] transcript = SHA256.HashData([.. first, .. second]);
+        var keys = HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, 64, sharedKey, transcript);
+        CryptographicOperations.ZeroMemory(secret);
+        var (dialKey, acceptKey) = (keys[..32], keys[32..]);
+        return dialed
+            ? new SecureChannel(socket, stream, dialKey, acceptKey)
+            : new SecureChannel(socket, stream, acceptKey, dialKey);
+    }
+
+    /// <summary>The proof covers this side's message and, for the answer, the one it answers.</summary>
+    static byte[] Proof(byte[] key, byte[] message, byte[] answered) =>
+        HMACSHA256.HashData(key, (byte[])[.. message.AsSpan(0, PrologueSize - ProofSize), .. answered]);
+
+    static void Prove(byte[]? key, byte[] message, byte[] answered)
+    {
+        // Invites carry random bytes there: a proof of the short code would be something to guess against.
+        if (key is null) RandomNumberGenerator.Fill(message.AsSpan(PrologueSize - ProofSize));
+        else Proof(key, message, answered).CopyTo(message, PrologueSize - ProofSize);
+    }
+
+    static void Check(byte[]? key, byte[] message, byte mode, byte[] answered)
+    {
+        if (!message.AsSpan(0, 4).SequenceEqual(Magic) || message[4] != mode) throw new InvalidDataException("Not this protocol.");
+        if (key is not null && !CryptographicOperations.FixedTimeEquals(Proof(key, message, answered), message.AsSpan(PrologueSize - ProofSize)))
+            throw new WrongKeyException();
+    }
+
+    public async Task SendAsync(byte type, ReadOnlyMemory<byte> body, CancellationToken ct)
+    {
+        if (body.Length + 1 > MaxPlain) throw new ArgumentException("Frame too large.");
+        await sendLock.WaitAsync(ct);
+        try
+        {
+            await stream.WriteAsync(sendFrame.AsMemory(0, Seal(type, body.Span)), ct);
+        }
+        finally { sendLock.Release(); }
+    }
+
+    int Seal(byte type, ReadOnlySpan<byte> body)
+    {
+        // Encrypts in place: the frame is length (also authenticated), ciphertext, tag.
+        var size = body.Length + 1;
+        var header = sendFrame.AsSpan(0, 4);
+        BinaryPrimitives.WriteInt32BigEndian(header, size + TagSize);
+        var text = sendFrame.AsSpan(4, size);
+        text[0] = type;
+        body.CopyTo(text[1..]);
+        Span<byte> nonce = stackalloc byte[12];
+        BinaryPrimitives.WriteUInt64BigEndian(nonce[4..], sent++);
+        sendKey.Encrypt(nonce, text, text, sendFrame.AsSpan(4 + size, TagSize), header);
+        return 4 + size + TagSize;
+    }
+
+    /// <summary>The returned memory is valid until the next call.</summary>
+    public async Task<(byte Type, ReadOnlyMemory<byte> Body)> ReceiveAsync(CancellationToken ct)
+    {
+        var header = new byte[4];
+        await stream.ReadExactlyAsync(header, ct);
+        var size = BinaryPrimitives.ReadInt32BigEndian(header) - TagSize;
+        if (size is < 1 or > MaxPlain) throw new InvalidDataException("Bad frame length.");
+        await stream.ReadExactlyAsync(receiveFrame.AsMemory(0, size + TagSize), ct);
+        Open(header, size);
+        return (plain[0], plain.AsMemory(1, size - 1));
+    }
+
+    void Open(byte[] header, int size)
+    {
+        Span<byte> nonce = stackalloc byte[12];
+        BinaryPrimitives.WriteUInt64BigEndian(nonce[4..], received);
+        try
+        {
+            receiveKey.Decrypt(nonce, receiveFrame.AsSpan(0, size), receiveFrame.AsSpan(size, TagSize), plain.AsSpan(0, size), header);
+        }
+        catch (CryptographicException) when (received == 0)
+        {
+            throw new WrongKeyException();
+        }
+        received++;
+    }
+
+    // The AES objects are left to the finalizer: a send may still be running on another thread.
+    public void Dispose()
+    {
+        try { socket.Shutdown(SocketShutdown.Both); } catch { /* already gone */ }
+        socket.Dispose();
+    }
+}

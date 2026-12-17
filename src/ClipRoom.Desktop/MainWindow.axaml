@@ -1,0 +1,142 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:ClipRoom.Desktop"
+        x:Class="ClipRoom.Desktop.MainWindow" Title="ClipRoom" Icon="avares://ClipRoom/Assets/icon.ico"
+        Width="420" Height="700" MinWidth="360" MinHeight="480" WindowStartupLocation="CenterScreen">
+  <Grid RowDefinitions="Auto,*">
+
+    <!-- Top bar -->
+    <Grid ColumnDefinitions="Auto,Auto,*,Auto" Margin="24,16,16,0" Height="40">
+      <Button x:Name="Back" Classes="plain" Width="40" Padding="0" Margin="-12,0,4,0" IsVisible="False" ToolTip.Tip="뒤로" AutomationProperties.Name="뒤로">
+        <Viewbox Width="20"><Path Classes="icon" Data="{StaticResource IconBack}" /></Viewbox>
+      </Button>
+      <Image x:Name="Brand" Grid.Column="1" Source="avares://ClipRoom/Assets/icon.png" Width="24" Height="24" Margin="0,0,8,0" />
+      <TextBlock x:Name="TopTitle" Grid.Column="2" Classes="h4" Text="ClipRoom" VerticalAlignment="Center" />
+      <Button x:Name="OpenSettings" Grid.Column="3" Classes="plain" Width="40" Padding="0" ToolTip.Tip="설정" AutomationProperties.Name="설정">
+        <Viewbox Width="20"><Path Classes="icon" Data="{StaticResource IconSettings}" /></Viewbox>
+      </Button>
+    </Grid>
+
+    <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Margin="24" Spacing="24">
+        <Border x:Name="UpdateCard" Classes="card" Padding="16,12" IsVisible="False">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <StackPanel Spacing="4" VerticalAlignment="Center">
+              <TextBlock x:Name="UpdateTitle" TextWrapping="Wrap" />
+              <TextBlock x:Name="UpdateNote" Classes="small wrap" />
+            </StackPanel>
+            <Button x:Name="InstallUpdate" Grid.Column="1" Content="업데이트" VerticalAlignment="Center" />
+          </Grid>
+        </Border>
+      <Panel>
+
+        <!-- Outside a room -->
+        <StackPanel x:Name="Lobby" Spacing="32">
+          <StackPanel Spacing="16">
+            <TextBlock x:Name="LobbyTitle" Classes="h2" />
+            <TextBlock x:Name="LobbyHint" Classes="small wrap" Text="같은 와이파이의 다른 기기에서 방을 만들거나 “기기 초대”를 누르면 여기에 나타납니다." />
+            <Border x:Name="RoomsCard" Classes="card"><StackPanel x:Name="Rooms" /></Border>
+          </StackPanel>
+
+          <StackPanel Spacing="8">
+            <TextBlock Classes="label" Text="새 방 만들기" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBox x:Name="RoomName" PlaceholderText="방 이름" MaxLength="30" AutomationProperties.Name="방 이름" />
+              <Button x:Name="Create" Grid.Column="1" Classes="primary" Content="만들기" />
+            </Grid>
+            <TextBlock x:Name="CreateError" Classes="error" IsVisible="False" />
+          </StackPanel>
+
+          <StackPanel Spacing="8">
+            <Button x:Name="ShowAddress" Classes="plain" Content="방이 안 보이나요?" HorizontalAlignment="Left" Margin="-8,0,0,0" />
+            <StackPanel x:Name="AddressPanel" Spacing="8" IsVisible="False">
+              <TextBlock Classes="small wrap" Text="공유기가 기기 찾기를 막고 있으면, 방에 있는 기기의 주소를 직접 입력하세요. 주소는 그 기기의 설정에 있습니다." />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBox x:Name="Address" PlaceholderText="192.168.0.10" AutomationProperties.Name="기기 주소" />
+                <Button x:Name="FindAddress" Grid.Column="1" Content="찾기" />
+              </Grid>
+              <TextBlock x:Name="AddressNote" Classes="small wrap" IsVisible="False" />
+            </StackPanel>
+          </StackPanel>
+        </StackPanel>
+
+        <!-- In a room -->
+        <StackPanel x:Name="Inside" Spacing="24" IsVisible="False">
+          <StackPanel Spacing="8">
+            <TextBlock x:Name="RoomTitle" Classes="h2" />
+            <Border x:Name="Status" CornerRadius="4" Padding="8,4" HorizontalAlignment="Left">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Ellipse x:Name="StatusDot" Width="6" Height="6" VerticalAlignment="Center" />
+                <TextBlock x:Name="StatusText" FontSize="13" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <Border x:Name="ClipboardError" Classes="notice" IsVisible="False">
+            <TextBlock Classes="small wrap" Text="Windows 클립보드에 연결하지 못했습니다. 앱을 다시 시작해 주세요." />
+          </Border>
+
+          <Button x:Name="OpenInvite" Content="기기 초대" HorizontalAlignment="Stretch" />
+          <Border x:Name="InviteCard" Classes="card" Padding="16">
+            <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
+                <local:QrView x:Name="Qr" Width="140" Height="140" VerticalAlignment="Top" AutomationProperties.Name="초대 QR 코드" />
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Classes="label" Text="초대 코드" />
+                  <SelectableTextBlock x:Name="Code" FontFamily="{StaticResource Mono}" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <TextBlock Classes="small wrap" Text="폰은 ClipRoom으로 QR을 찍고, PC는 목록에서 방을 골라 이 코드를 치세요." />
+                </StackPanel>
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <CheckBox x:Name="KeepOpen" Content="계속 열어두기" />
+                <Button x:Name="CloseInvite" Grid.Column="1" Classes="plain" Content="초대 닫기" />
+              </Grid>
+              <TextBlock x:Name="InviteNote" Classes="small wrap" />
+            </StackPanel>
+          </Border>
+
+          <StackPanel Spacing="8">
+            <TextBlock Classes="label" Text="기기" />
+            <Border Classes="card"><StackPanel x:Name="Devices" /></Border>
+          </StackPanel>
+
+          <StackPanel Spacing="8">
+            <TextBlock Classes="label" Text="최근 복사" />
+            <TextBlock x:Name="NoClips" Classes="small wrap" Text="아무 기기에서나 글이나 이미지를 복사하면 모든 기기에 바로 들어옵니다." />
+            <Border x:Name="ClipsCard" Classes="card"><StackPanel x:Name="Clips" /></Border>
+          </StackPanel>
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+            <Button x:Name="Pause" HorizontalAlignment="Stretch" />
+            <Button x:Name="LeaveRoom" Grid.Column="1" Classes="danger" Content="방 나가기" HorizontalAlignment="Stretch" />
+          </Grid>
+        </StackPanel>
+
+        <!-- Settings -->
+        <StackPanel x:Name="Settings" Spacing="24" IsVisible="False">
+          <StackPanel Spacing="8">
+            <TextBlock Classes="label" Text="이 기기 이름" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBox x:Name="DeviceName" MaxLength="30" AutomationProperties.Name="이 기기 이름" />
+              <Button x:Name="SaveName" Grid.Column="1" Content="저장" />
+            </Grid>
+          </StackPanel>
+          <StackPanel Spacing="4">
+            <TextBlock Classes="label" Text="이 기기 주소" />
+            <SelectableTextBlock x:Name="LocalAddress" FontFamily="{StaticResource Mono}" />
+            <TextBlock Classes="small wrap" Text="다른 기기에서 방이 안 보일 때 이 주소를 입력하세요." />
+          </StackPanel>
+          <CheckBox x:Name="Autostart" Content="Windows를 켤 때 함께 시작" />
+          <TextBlock Classes="small wrap" Text="창을 닫아도 작업 표시줄 알림 영역에서 계속 공유합니다. 완전히 끄려면 알림 영역 아이콘을 오른쪽 클릭해 종료를 고르세요." />
+          <StackPanel Spacing="8">
+            <TextBlock Classes="label" Text="버전" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBlock x:Name="VersionText" VerticalAlignment="Center" TextWrapping="Wrap" />
+              <Button x:Name="CheckUpdate" Grid.Column="1" Content="새 버전 확인" />
+            </Grid>
+          </StackPanel>
+        </StackPanel>
+      </Panel>
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
+</Window>

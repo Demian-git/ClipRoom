@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Version>0.1.0</Version>
+    <Product>ClipRoom</Product>
+    <Company>ClipRoom</Company>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <!-- Released files must not carry the folder names of the PC that built them. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <TrimmerRemoveSymbols>true</TrimmerRemoveSymbols>
+    <PathMap>$(MSBuildThisFileDirectory)=/ClipRoom/</PathMap>
+  </PropertyGroup>
+</Project>

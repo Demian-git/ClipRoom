@@ -1,0 +1,8 @@
+bin/
+obj/
+dist/
+.vs/
+.idea/
+*.user
+*.keystore
+*.pem

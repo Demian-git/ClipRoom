@@ -1,0 +1,114 @@
+<Application xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ClipRoom.Desktop.App" Name="ClipRoom" RequestedThemeVariant="Dark">
+  <Application.Resources>
+    <!-- Chalk, ground "black": values from the design tokens -->
+    <FontFamily x:Key="Sans">avares://ClipRoom/Assets/Fonts#Pretendard, Malgun Gothic, Noto Sans CJK KR</FontFamily>
+    <FontFamily x:Key="Mono">JetBrains Mono, Cascadia Mono, Consolas, monospace</FontFamily>
+    <Color x:Key="SystemAccentColor">#52BEF0</Color>
+    <SolidColorBrush x:Key="Bg" Color="#000000" />
+    <SolidColorBrush x:Key="Surface1" Color="#0B0C0E" />
+    <SolidColorBrush x:Key="Surface2" Color="#141619" />
+    <SolidColorBrush x:Key="Surface3" Color="#1D2024" />
+    <SolidColorBrush x:Key="Text" Color="#F2F4F7" />
+    <SolidColorBrush x:Key="Muted" Color="#A8B0B9" />
+    <SolidColorBrush x:Key="Faint" Color="#737B84" />
+    <SolidColorBrush x:Key="Line" Color="#24DCE4EC" />
+    <SolidColorBrush x:Key="LineQuiet" Color="#14DCE4EC" />
+    <SolidColorBrush x:Key="Primary" Color="#52BEF0" />
+    <SolidColorBrush x:Key="PrimaryTint" Color="#1F52BEF0" />
+    <SolidColorBrush x:Key="OnPrimary" Color="#0B0C0E" />
+    <SolidColorBrush x:Key="Highlight" Color="#F8D35E" />
+    <SolidColorBrush x:Key="Positive" Color="#86CF6A" />
+    <SolidColorBrush x:Key="PositiveTint" Color="#2186CF6A" />
+    <SolidColorBrush x:Key="Warning" Color="#FFA45E" />
+    <SolidColorBrush x:Key="WarningTint" Color="#21FFA45E" />
+    <SolidColorBrush x:Key="Danger" Color="#FF6E71" />
+    <SolidColorBrush x:Key="DangerTint" Color="#1FFF6E71" />
+
+    <StreamGeometry x:Key="IconWindow">M5 4h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 16v4m-4 0h8</StreamGeometry>
+    <StreamGeometry x:Key="IconPhone">M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM11 18h2</StreamGeometry>
+    <StreamGeometry x:Key="IconSettings">M4 6h7m4 0h5M4 12h3m4 0h9M4 18h10m4 0h2M11 4v4m-4 2v4m7 2v4</StreamGeometry>
+    <StreamGeometry x:Key="IconBack">M15 6l-6 6 6 6</StreamGeometry>
+    <StreamGeometry x:Key="IconText">M5 6h14M5 12h14M5 18h8</StreamGeometry>
+    <StreamGeometry x:Key="IconImage">M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 17l5-5 4 4 3-3 6 5</StreamGeometry>
+    <StreamGeometry x:Key="IconCopy">M9 8h11v13H9zM15 8V3H4v13h5</StreamGeometry>
+    <StreamGeometry x:Key="IconCheck">M5 12l4 4L19 6</StreamGeometry>
+  </Application.Resources>
+
+  <Application.Styles>
+    <FluentTheme />
+    <Style Selector="Window">
+      <Setter Property="Background" Value="{StaticResource Bg}" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="FontFamily" Value="{StaticResource Sans}" />
+      <Setter Property="FontSize" Value="15" />
+    </Style>
+
+    <Style Selector="TextBlock.h2"><Setter Property="FontSize" Value="26" /><Setter Property="FontWeight" Value="SemiBold" /><Setter Property="LetterSpacing" Value="-0.5" /><Setter Property="TextWrapping" Value="Wrap" /></Style>
+    <Style Selector="TextBlock.h4"><Setter Property="FontSize" Value="17" /><Setter Property="FontWeight" Value="SemiBold" /></Style>
+    <Style Selector="TextBlock.label"><Setter Property="FontSize" Value="13" /><Setter Property="FontWeight" Value="SemiBold" /><Setter Property="Foreground" Value="{StaticResource Muted}" /></Style>
+    <Style Selector="TextBlock.small"><Setter Property="FontSize" Value="13" /><Setter Property="Foreground" Value="{StaticResource Muted}" /></Style>
+    <Style Selector="TextBlock.wrap"><Setter Property="TextWrapping" Value="Wrap" /><Setter Property="LineHeight" Value="20" /></Style>
+    <Style Selector="TextBlock.error"><Setter Property="FontSize" Value="13" /><Setter Property="Foreground" Value="{StaticResource Danger}" /><Setter Property="TextWrapping" Value="Wrap" /></Style>
+
+    <Style Selector="Path.icon">
+      <Setter Property="Width" Value="24" /><Setter Property="Height" Value="24" />
+      <Setter Property="Stroke" Value="{StaticResource Muted}" /><Setter Property="StrokeThickness" Value="1.65" />
+      <Setter Property="StrokeLineCap" Value="Round" /><Setter Property="StrokeJoin" Value="Round" />
+    </Style>
+
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="{StaticResource Surface1}" />
+      <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+    <Style Selector="Border.notice">
+      <Setter Property="Background" Value="{StaticResource WarningTint}" />
+      <Setter Property="BorderBrush" Value="{StaticResource Warning}" />
+      <Setter Property="BorderThickness" Value="2,0,0,0" />
+      <Setter Property="Padding" Value="12,8" />
+    </Style>
+
+    <!-- Buttons: one filled button per group of actions, the rest outlined or plain. -->
+    <Style Selector="Button">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="16,0" />
+      <Setter Property="Height" Value="40" />
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{StaticResource Surface2}" /><Setter Property="Foreground" Value="{StaticResource Text}" /><Setter Property="BorderBrush" Value="{StaticResource Line}" /></Style>
+    <Style Selector="Button:pressed /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{StaticResource Surface3}" /><Setter Property="Foreground" Value="{StaticResource Text}" /><Setter Property="BorderBrush" Value="{StaticResource Line}" /></Style>
+    <Style Selector="Button:disabled /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{StaticResource Surface2}" /><Setter Property="Foreground" Value="{StaticResource Faint}" /><Setter Property="BorderBrush" Value="{StaticResource LineQuiet}" /></Style>
+    <Style Selector="Button.primary"><Setter Property="Background" Value="{StaticResource Primary}" /><Setter Property="Foreground" Value="{StaticResource OnPrimary}" /><Setter Property="FontWeight" Value="SemiBold" /><Setter Property="BorderThickness" Value="0" /></Style>
+    <Style Selector="Button.primary:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{StaticResource Primary}" /><Setter Property="Foreground" Value="{StaticResource OnPrimary}" /><Setter Property="Opacity" Value="0.9" /></Style>
+    <Style Selector="Button.primary:pressed /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{StaticResource Primary}" /><Setter Property="Foreground" Value="{StaticResource OnPrimary}" /><Setter Property="Opacity" Value="0.8" /></Style>
+    <Style Selector="Button.plain"><Setter Property="BorderThickness" Value="0" /><Setter Property="Foreground" Value="{StaticResource Muted}" /><Setter Property="Padding" Value="8,0" /></Style>
+    <Style Selector="Button.danger"><Setter Property="Foreground" Value="{StaticResource Danger}" /></Style>
+    <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="{StaticResource DangerTint}" /><Setter Property="Foreground" Value="{StaticResource Danger}" /></Style>
+    <Style Selector="Button.row"><Setter Property="BorderThickness" Value="0" /><Setter Property="CornerRadius" Value="0" /><Setter Property="Height" Value="NaN" /><Setter Property="MinHeight" Value="56" /><Setter Property="Padding" Value="16,8" /><Setter Property="HorizontalAlignment" Value="Stretch" /><Setter Property="HorizontalContentAlignment" Value="Stretch" /></Style>
+    <Style Selector="Button:focus-visible"><Setter Property="FocusAdorner"><FocusAdornerTemplate><Border BorderBrush="{StaticResource Primary}" BorderThickness="2" CornerRadius="8" /></FocusAdornerTemplate></Setter></Style>
+
+    <Style Selector="TextBox">
+      <Setter Property="Background" Value="{StaticResource Surface2}" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Height" Value="40" />
+      <Setter Property="Padding" Value="12,0" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="CaretBrush" Value="{StaticResource Primary}" />
+    </Style>
+    <Style Selector="TextBox /template/ Border#PART_BorderElement"><Setter Property="Background" Value="{StaticResource Surface2}" /></Style>
+    <Style Selector="TextBox:pointerover /template/ Border#PART_BorderElement"><Setter Property="Background" Value="{StaticResource Surface2}" /><Setter Property="BorderBrush" Value="{StaticResource Faint}" /></Style>
+    <Style Selector="TextBox:focus /template/ Border#PART_BorderElement"><Setter Property="Background" Value="{StaticResource Surface2}" /><Setter Property="BorderBrush" Value="{StaticResource Primary}" /><Setter Property="BorderThickness" Value="2" /></Style>
+  </Application.Styles>
+</Application>
