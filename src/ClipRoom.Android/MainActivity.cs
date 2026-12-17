@@ -461,8 +461,10 @@ public class MainActivity : Activity
             var end = done ? (View)ui.Icon(Resource.Drawable.ic_check, 20, Resource.Color.positive) : ui.Text("켜기", 15, Resource.Color.primary, bold: true);
             card.AddView(ui.Row(ui.Icon(icon), title, note, end, open));
         }
+#if AUTO_SHARE
         Item(Resource.Drawable.ic_copy, "자동 공유", "다른 앱에서 복사하면 바로 보냅니다. 접근성 설정의 “설치된 앱”에서 ClipRoom 자동 공유를 켜세요." + (OperatingSystem.IsAndroidVersionAtLeast(33) ? "" : " Android 12 이하에서는 놓치는 앱이 있습니다."),
             AutoShareService.IsOn(this), () => Open(new Intent(Settings.ActionAccessibilitySettings)));
+#endif
         Item(Resource.Drawable.ic_phone, "배터리 제한 해제", "화면이 꺼져 있어도 연결을 유지합니다.", BatteryFree,
             () => Open(BatteryFree ? new Intent(Settings.ActionIgnoreBatteryOptimizationSettings) : new Intent(Settings.ActionRequestIgnoreBatteryOptimizations, Uri.Parse("package:" + PackageName))));
         Item(Resource.Drawable.ic_text, "알림", "알림에서 복사한 것이나 사진을 바로 보냅니다.", NotificationsOn,

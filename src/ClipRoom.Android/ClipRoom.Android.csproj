@@ -11,6 +11,15 @@
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <RuntimeIdentifiers Condition="'$(RuntimeIdentifier)' == ''">android-arm64</RuntimeIdentifiers>
   </PropertyGroup>
+  <!-- Off by default: Play Protect refuses to install a downloaded APK that has an accessibility service.
+       Build with -p:AutoShare=true for a phone that gets it another way. -->
+  <PropertyGroup Condition="'$(AutoShare)' == 'true'">
+    <DefineConstants>$(DefineConstants);AUTO_SHARE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(AutoShare)' != 'true'">
+    <Compile Remove="AutoShareService.cs" />
+    <AndroidResource Remove="Resources/xml/auto_share.xml" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Xamarin.AndroidX.Core" Version="1.19.1" />
     <PackageReference Include="Xamarin.GooglePlayServices.Code.Scanner" Version="116.1.0.18" />

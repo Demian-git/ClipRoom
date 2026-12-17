@@ -37,8 +37,8 @@ public class SendActivity : Activity
 #pragma warning disable CA1422 // the typed variant is broken on Android 13
                 var uri = Intent.GetParcelableExtra(Intent.ExtraStream) as Uri;
 #pragma warning restore CA1422
-                // Only what the other app grants: never a path into this app's own storage.
-                if (uri is { Scheme: "content" } && uri.Authority != "app.cliproom.files") SendPicture(uri);
+                // Only what the other app grants: never a path into this app's own storage, which can also be written "0@app.cliproom.files".
+                if (uri is { Scheme: "content", Authority: { } owner } && !owner.EndsWith("app.cliproom.files", StringComparison.OrdinalIgnoreCase)) SendPicture(uri);
                 else if (Intent.GetStringExtra(Intent.ExtraText) is { Length: > 0 } text) Hub.Send(ClipContent.FromText(text));
                 else Hub.Say("보낼 수 있는 글이나 이미지가 없습니다");
                 break;
