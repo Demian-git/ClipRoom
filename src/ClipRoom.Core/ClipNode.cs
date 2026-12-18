@@ -514,13 +514,22 @@ public sealed class ClipNode : IDisposable
 
     long sweptAt = long.MinValue / 2;
     int sweeping;
+    /// <summary>Sweep often until then. A sweep is hundreds of packets, so a computer left alone does it rarely.</summary>
+    long eagerUntil = Environment.TickCount64 + EagerTime;
+    const int EagerTime = 2 * 60 * 1000;
 
     /// <summary>How often to sweep now; null while nobody is missing.</summary>
     TimeSpan? SweepEvery()
     {
         if (!options.Sweep) return null;
-        if (room is null || OpenInvite() is not null || attempt is not null) return TimeSpan.FromSeconds(4);
-        return membership!.Known.Any(k => k.Id != options.DeviceId && !links.ContainsKey(k.Id)) ? TimeSpan.FromSeconds(20) : null;
+        var eager = Environment.TickCount64 < Volatile.Read(ref eagerUntil);
+        var open = OpenInvite();
+        // Somebody is joining, or is about to: a code that runs out was made just now.
+        if (attempt is not null || open is { Standing: false } || (room is null && invites.Count > 0)) return TimeSpan.FromSeconds(4);
+        // Less than SightingLife, or a room that stays open would come and go on the screens of others.
+        if (open is not null) return TimeSpan.FromSeconds(eager ? 4 : 25);
+        if (room is null) return TimeSpan.FromSeconds(eager ? 4 : 60);
+        return membership!.Known.Any(k => k.Id != options.DeviceId && !links.ContainsKey(k.Id)) ? TimeSpan.FromSeconds(eager ? 20 : 60) : null;
     }
 
     Packet? Invitation() => room is not null && OpenInvite() is { } open
@@ -541,6 +550,7 @@ public sealed class ClipNode : IDisposable
     public void Hurry()
     {
         Volatile.Write(ref hurryUntil, Environment.TickCount64 + 3000);
+        Volatile.Write(ref eagerUntil, Environment.TickCount64 + EagerTime);
         Volatile.Write(ref sweptAt, long.MinValue / 2);
         lock (hurry) if (hurry.CurrentCount == 0) hurry.Release();
     }

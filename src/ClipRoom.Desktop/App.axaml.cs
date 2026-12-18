@@ -53,7 +53,9 @@ public partial class App : Application
             });
             session.WatchForUpdates(new Updater("ClipRoom.exe"));
             window.Quit += () => { quitting = true; desktop.Shutdown(); };
-            NetworkChange.NetworkAddressChanged += (_, _) => session.Node.Announce();
+            NetworkChange.NetworkAddressChanged += (_, _) => session.Node.Hurry();
+            // Whoever opens the window may be waiting for a device: look for it often again.
+            window.Activated += (_, _) => session.Node.Hurry();
 
             // Closing the window leaves it running in the tray.
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;

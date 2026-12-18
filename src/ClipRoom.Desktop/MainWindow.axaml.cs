@@ -82,7 +82,7 @@ public partial class MainWindow : Window
         CheckUpdate.Click += async (_, _) => await Check();
         InstallUpdate.Click += async (_, _) => await Install();
 
-        clock = new DispatcherTimer(TimeSpan.FromSeconds(30), DispatcherPriority.Background, (_, _) => Refresh());
+        clock = new DispatcherTimer(TimeSpan.FromSeconds(30), DispatcherPriority.Background, (_, _) => { if (IsVisible) Refresh(); });
         Opened += (_, _) => clock.Start();
     }
 
