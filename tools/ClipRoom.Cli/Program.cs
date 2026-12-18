@@ -2,7 +2,7 @@
 // Then one command per line: create <name> | invite [standing] | join <code> | scan <ticket> | address <ip> | text <words> | image <png file> | status | allow | refuse | remove <name> | leave | quit
 using ClipRoom.Core;
 
-using var session = new ClipSession(Path.GetFullPath(args[0]), "desktop", args[1]);
+using var session = new ClipSession(Path.GetFullPath(args[0]), "desktop", args[1], o => o with { Sweep = args.Contains("--sweep") });
 void Say(string line) { Console.WriteLine(line); Console.Out.Flush(); }
 session.Apply += c =>
 {

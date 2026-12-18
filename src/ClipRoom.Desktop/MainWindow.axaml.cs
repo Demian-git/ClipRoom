@@ -256,7 +256,10 @@ public partial class MainWindow : Window
         shownRooms = session.Node.NearbyRooms;
         if (shownRooms.All(r => r.Invite != selected)) selected = null;
         LobbyTitle.Text = shownRooms.Count == 0 ? "주변에서 방을 찾고 있습니다" : $"주변에 방이 {shownRooms.Count}개 있습니다";
-        LobbyHint.IsVisible = shownRooms.Count == 0;
+        var other = session.Node.OtherVersionNearby;
+        LobbyHint.Text = other ? "다른 버전의 ClipRoom을 쓰는 기기가 주변에 있습니다. 버전이 다르면 서로 보이지 않으니, 모든 기기를 업데이트해 주세요." : "같은 와이파이의 다른 기기에서 방을 만들거나 “기기 초대”를 누르면 여기에 나타납니다.";
+        LobbyHint.Classes.Set("warn", other);
+        LobbyHint.IsVisible = shownRooms.Count == 0 || other;
         RoomsCard.IsVisible = shownRooms.Count > 0;
 
         var hadFocus = codeBox.IsFocused;

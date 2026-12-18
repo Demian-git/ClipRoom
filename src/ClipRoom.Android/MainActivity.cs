@@ -561,7 +561,10 @@ public class MainActivity : Activity
         var now = session.Node.NearbyRooms;
         if (now.All(r => r.Invite != selected)) selected = null;
         lobbyTitle.Text = now.Count == 0 ? "주변에서 방을 찾고 있습니다" : $"주변에 방이 {now.Count}개 있습니다";
-        Ui.Show(lobbyHint, now.Count == 0);
+        var other = session.Node.OtherVersionNearby;
+        lobbyHint.Text = other ? "다른 버전의 ClipRoom을 쓰는 기기가 주변에 있습니다. 버전이 다르면 서로 보이지 않으니, 모든 기기를 업데이트해 주세요." : "같은 와이파이의 다른 기기에서 방을 만들거나 “기기 초대”를 누르면 여기에 나타납니다.";
+        lobbyHint.SetTextColor(ui.C(other ? Resource.Color.warning : Resource.Color.muted));
+        Ui.Show(lobbyHint, now.Count == 0 || other);
         Ui.Show(rooms, now.Count > 0);
         // Rebuilding would close the keyboard, so only when the list differs.
         if (now.SequenceEqual(shownRooms)) return;

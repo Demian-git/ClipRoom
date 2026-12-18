@@ -17,6 +17,12 @@ public sealed record NodeOptions
     public bool Broadcast { get; init; } = true;
     public IPAddress Bind { get; init; } = IPAddress.Any;
     public TimeSpan BeaconEvery { get; init; } = TimeSpan.FromSeconds(4);
+    /// <summary>
+    /// Also send the announcements to every address of the local network, one by one, while someone is
+    /// missing. A firewall that drops what it did not ask for (Windows on a network it takes for public)
+    /// still lets the answers in, and some Wi-Fi drops broadcasts between devices.
+    /// </summary>
+    public bool Sweep { get; init; }
 }
 
 /// <summary>A room that is inviting right now. Rooms that are not stay invisible.</summary>
@@ -113,6 +119,12 @@ public sealed class ClipNode : IDisposable
         try { discovery = new Discovery(options.Bind, options.UdpPort, options.Broadcast); }
         catch { listener.Dispose(); throw; }
         discovery.Received += OnPacket;
+        discovery.OtherVersion += () =>
+        {
+            var before = OtherVersionNearby;
+            Volatile.Write(ref otherVersionAt, Environment.TickCount64);
+            if (!before) Changed?.Invoke();
+        };
     }
 
     static Socket Listen(NodeOptions options)
@@ -175,6 +187,10 @@ public sealed class ClipNode : IDisposable
     }
 
     public IReadOnlyList<NearbyRoom> NearbyRooms { get { lock (gate) return Nearby(); } }
+    /// <summary>A device nearby runs an older or newer ClipRoom; the two cannot see each other's rooms.</summary>
+    public bool OtherVersionNearby => Environment.TickCount64 - Volatile.Read(ref otherVersionAt) < SightingLife.TotalMilliseconds;
+    long otherVersionAt = long.MinValue / 2;
+    bool otherVersionShown;
     public IReadOnlyList<Clip> History { get { lock (gate) return [.. history]; } }
 
     /// <summary>The clip the room has settled on. Check it before touching the clipboard: events can overtake each other.</summary>
@@ -465,18 +481,41 @@ public sealed class ClipNode : IDisposable
     {
         List<Packet> packets = [];
         IPEndPoint? extra;
+        TimeSpan? sweepEvery;
         lock (gate)
         {
             if (room is null) packets.Add(new Packet(Packet.AppId, "query"));
             else packets.Add(Here(room));
             if (Invitation() is { } open) packets.Add(open);
             extra = manual;
+            sweepEvery = SweepEvery();
         }
         foreach (var packet in packets)
         {
             discovery.Broadcast(packet);
             if (extra is not null) discovery.SendTo(packet, extra);
         }
+        var now = Environment.TickCount64;
+        if (sweepEvery is { } every && now - Volatile.Read(ref sweptAt) >= every.TotalMilliseconds && Interlocked.Exchange(ref sweeping, 1) == 0)
+        {
+            Volatile.Write(ref sweptAt, now);
+            _ = Task.Run(() =>
+            {
+                try { discovery.SendToNeighbours(packets, stop.Token); }
+                finally { Volatile.Write(ref sweeping, 0); }
+            });
+        }
+    }
+
+    long sweptAt = long.MinValue / 2;
+    int sweeping;
+
+    /// <summary>How often to sweep now; null while nobody is missing.</summary>
+    TimeSpan? SweepEvery()
+    {
+        if (!options.Sweep) return null;
+        if (room is null || OpenInvite() is not null || attempt is not null) return TimeSpan.FromSeconds(4);
+        return membership!.Known.Any(k => k.Id != options.DeviceId && !links.ContainsKey(k.Id)) ? TimeSpan.FromSeconds(20) : null;
     }
 
     Packet? Invitation() => room is not null && OpenInvite() is { } open
@@ -497,6 +536,7 @@ public sealed class ClipNode : IDisposable
     public void Hurry()
     {
         Volatile.Write(ref hurryUntil, Environment.TickCount64 + 3000);
+        Volatile.Write(ref sweptAt, long.MinValue / 2);
         lock (hurry) if (hurry.CurrentCount == 0) hurry.Release();
     }
 
@@ -514,6 +554,7 @@ public sealed class ClipNode : IDisposable
                 foreach (var (to, at) in answered.ToArray())
                     if (now - at > 5000) answered.Remove(to);
                 changed = NearbyChanged();
+                if (otherVersionShown != OtherVersionNearby) { otherVersionShown = !otherVersionShown; changed = true; }
                 if (invite is { IsOver: true }) { invite = null; changed = true; }
             }
             if (changed) Changed?.Invoke();

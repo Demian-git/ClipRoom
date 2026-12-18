@@ -25,7 +25,9 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var folder = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create), "ClipRoom");
-            session = new ClipSession(System.IO.Path.Combine(folder, "state.json"), OperatingSystem.IsWindows() ? "windows" : "desktop", Environment.MachineName);
+            session = new ClipSession(System.IO.Path.Combine(folder, "state.json"), OperatingSystem.IsWindows() ? "windows" : "desktop", Environment.MachineName,
+                // Windows often takes a home Wi-Fi for public and then drops what others send first.
+                options => options with { Sweep = true });
             window = new MainWindow(session, Put);
             if (OperatingSystem.IsWindows())
             {

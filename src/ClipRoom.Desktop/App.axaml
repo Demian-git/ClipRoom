@@ -50,6 +50,7 @@
     <Style Selector="TextBlock.small"><Setter Property="FontSize" Value="13" /><Setter Property="Foreground" Value="{StaticResource Muted}" /></Style>
     <Style Selector="TextBlock.wrap"><Setter Property="TextWrapping" Value="Wrap" /><Setter Property="LineHeight" Value="20" /></Style>
     <Style Selector="TextBlock.error"><Setter Property="FontSize" Value="13" /><Setter Property="Foreground" Value="{StaticResource Danger}" /><Setter Property="TextWrapping" Value="Wrap" /></Style>
+    <Style Selector="TextBlock.small.warn"><Setter Property="Foreground" Value="{StaticResource Warning}" /></Style>
 
     <Style Selector="Path.icon">
       <Setter Property="Width" Value="24" /><Setter Property="Height" Value="24" />

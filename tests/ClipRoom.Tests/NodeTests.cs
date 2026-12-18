@@ -109,6 +109,17 @@ public sealed class NodeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_device_with_another_version_is_pointed_out()
+    {
+        var a = Add("A");
+        Assert.False(a.Node.OtherVersionNearby);
+        using var old = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var query = System.Text.Encoding.UTF8.GetBytes("""{"app":"cliproom/1","type":"query"}""");
+        await old.SendAsync(query, a.Address);
+        await Until(() => a.Node.OtherVersionNearby, "the old one is noticed");
+    }
+
+    [Fact]
     public async Task Text_and_image_reach_the_other_device_both_ways()
     {
         var a = Add("A");
