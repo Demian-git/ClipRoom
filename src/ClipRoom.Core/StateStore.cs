@@ -23,6 +23,8 @@ public sealed record SavedState
     public bool Paused { get; init; }
     /// <summary>Where received files go, when not the usual Downloads.</summary>
     public string? FilesFolder { get; init; }
+    /// <summary>A phone sends each screenshot it takes, as if copied.</summary>
+    public bool SendScreenshots { get; init; }
 }
 
 public sealed class StateStore(string path)

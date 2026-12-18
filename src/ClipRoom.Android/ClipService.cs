@@ -20,6 +20,7 @@ public class ClipService : Service
 
     /// <summary>The main screen came or went.</summary>
     public static void ScreenChanged() => running?.RefreshGuests();
+    public static bool IsRunning => running is not null;
 
     public static void Run(Context context) => context.StartForegroundService(new Intent(context, typeof(ClipService)));
     public static void Stop(Context context) => context.StopService(new Intent(context, typeof(ClipService)));
@@ -35,6 +36,7 @@ public class ClipService : Service
         manager.CreateNotificationChannel(new NotificationChannel(Moving, "파일 보내고 받는 중", NotificationImportance.Low));
         manager.CreateNotificationChannel(new NotificationChannel(Arrived, "받은 파일", NotificationImportance.Default));
         running = this;
+        Screenshots.Update(this);
         Hub.Session.Changed += Refresh;
         Hub.Session.Node.TransfersChanged += RefreshTransfersSoon;
     }
@@ -53,6 +55,7 @@ public class ClipService : Service
         Hub.Session.Changed -= Refresh;
         Hub.Session.Node.TransfersChanged -= RefreshTransfersSoon;
         running = null;
+        Screenshots.Update(this);
         foreach (var id in asked) ((NotificationManager)GetSystemService(NotificationService)!).Cancel(id.ToString(), Id);
         base.OnDestroy();
     }

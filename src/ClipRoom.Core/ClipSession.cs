@@ -141,6 +141,9 @@ public sealed class ClipSession : IDisposable
     public string? FilesFolder { get { lock (gate) return state.FilesFolder; } }
     public void SetFilesFolder(string? folder) => Update(s => s with { FilesFolder = folder });
 
+    public bool SendScreenshots { get { lock (gate) return state.SendScreenshots; } }
+    public void SetSendScreenshots(bool on) => Update(s => s with { SendScreenshots = on });
+
     /// <summary>False when the text is no address. Empty clears it.</summary>
     public bool SetAddress(string text)
     {

@@ -56,7 +56,7 @@ public class MainActivity : Activity
 
     EditText deviceName = null!;
     TextView localAddress = null!;
-    LinearLayout allSettings = null!;
+    LinearLayout allSettings = null!, screenshotCard = null!;
 
     bool inSettings, joining, refreshing;
     Guid? selected;
@@ -96,6 +96,7 @@ public class MainActivity : Activity
         Hub.OnScreen = true;
         ClipService.ScreenChanged();
         session.Node.Hurry();
+        Screenshots.Update(this);
         Refresh();
         Tick();
     }
@@ -285,6 +286,7 @@ public class MainActivity : Activity
         localAddress.Typeface = Typeface.Monospace;
         localAddress.SetTextIsSelectable(true);
         allSettings = ui.Card();
+        screenshotCard = ui.Card();
         versionText = ui.Text(Updater.Current.ToString());
         checkUpdate = ui.Button("새 버전 확인", Ui.Kind.Outline, Check);
         settings = ui.Stack(24,
@@ -297,6 +299,7 @@ public class MainActivity : Activity
             }))),
             ui.Stack(4, ui.Label("이 기기 주소"), localAddress, ui.Small("다른 기기에서 방이 안 보일 때 이 주소를 입력하세요.")),
             ui.Stack(8, ui.Label("백그라운드 공유"), allSettings),
+            ui.Stack(8, ui.Label("스크린샷"), screenshotCard),
             ui.Stack(8, ui.Label("버전"), ui.Line(8, Ui.Grow(versionText), checkUpdate)),
             ui.Small("복사한 것을 보내는 다른 방법: 글을 선택하고 나오는 메뉴나 공유 메뉴에서 “ClipRoom으로 보내기”, 알림의 “복사한 것 보내기”, 빠른 설정의 “클립보드 보내기” 타일."));
     }
@@ -496,6 +499,42 @@ public class MainActivity : Activity
             () => Open(new Intent(Settings.ActionAppNotificationSettings).PutExtra(Settings.ExtraAppPackage, PackageName)!));
     }
 
+    const int AskPhotos = 2;
+
+    void FillScreenshots()
+    {
+        screenshotCard.RemoveAllViews();
+        var (wanted, allowed) = (Screenshots.Wanted, Screenshots.Allowed(this));
+        const string what = "폰에서 스크린샷을 찍으면 바로 다른 기기의 클립보드로 보냅니다.";
+        var note = !wanted ? what
+            : allowed ? "켜짐 · " + what
+            : "사진 접근 권한이 필요합니다. “모두 허용”을 고르세요.";
+        var end = ui.Text(wanted && allowed ? "끄기" : wanted ? "허용" : "켜기", 15, wanted && allowed ? Resource.Color.muted : Resource.Color.primary, bold: true);
+        screenshotCard.AddView(ui.Row(ui.Icon(Resource.Drawable.ic_image), "스크린샷 자동 보내기", note, end, () =>
+        {
+            // Off, or on without the permission: the tap turns it on and asks. On: off.
+            var on = !(wanted && allowed);
+            session.SetSendScreenshots(on);
+            if (on && !allowed) RequestPermissions([Screenshots.Needed], AskPhotos);
+            Screenshots.Update(this);
+            Refresh();
+        }));
+    }
+
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    {
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != AskPhotos) return;
+        // Refused for good: only the app's settings can turn it on now.
+        if (!Screenshots.Allowed(this) && !ShouldShowRequestPermissionRationale(Screenshots.Needed))
+        {
+            Hub.Say("권한에서 “사진 및 동영상”을 “모두 허용”으로 바꿔 주세요");
+            Open(new Intent(Settings.ActionApplicationDetailsSettings, Uri.Parse("package:" + PackageName)));
+        }
+        Screenshots.Update(this);
+        Refresh();
+    }
+
     void Open(Intent screen)
     {
         try { StartActivity(screen); } catch (ActivityNotFoundException) { Hub.Say("이 기기에는 그 설정 화면이 없습니다"); }
@@ -526,7 +565,11 @@ public class MainActivity : Activity
             updateNote.Text = "브라우저에서 받은 파일을 눌러 설치하세요. 방과 설정은 그대로 남습니다.";
         }
         RefreshGuests();
-        if (inSettings) FillTodo(allSettings, onlyMissing: false);
+        if (inSettings)
+        {
+            FillTodo(allSettings, onlyMissing: false);
+            FillScreenshots();
+        }
         else if (room is null) RefreshLobby();
         else RefreshRoom(room);
     }
