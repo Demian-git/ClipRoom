@@ -33,6 +33,8 @@
     <StreamGeometry x:Key="IconImage">M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 17l5-5 4 4 3-3 6 5</StreamGeometry>
     <StreamGeometry x:Key="IconCopy">M9 8h11v13H9zM15 8V3H4v13h5</StreamGeometry>
     <StreamGeometry x:Key="IconCheck">M5 12l4 4L19 6</StreamGeometry>
+    <StreamGeometry x:Key="IconUp">M12 19V5M6 11l6-6 6 6</StreamGeometry>
+    <StreamGeometry x:Key="IconDown">M12 5v14M6 13l6 6 6-6</StreamGeometry>
   </Application.Resources>
 
   <Application.Styles>
@@ -64,6 +66,10 @@
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="12" />
       <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+    <Style Selector="ProgressBar">
+      <Setter Property="Height" Value="4" /><Setter Property="MinHeight" Value="4" /><Setter Property="CornerRadius" Value="2" />
+      <Setter Property="Foreground" Value="{StaticResource Primary}" /><Setter Property="Background" Value="{StaticResource LineQuiet}" />
     </Style>
     <Style Selector="Border.notice">
       <Setter Property="Background" Value="{StaticResource WarningTint}" />

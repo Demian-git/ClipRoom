@@ -40,4 +40,5 @@
   <string name="auto_share_about">다른 앱에서 복사하면 바로 방의 기기들로 보냅니다.\n\n"복사" 버튼을 누른 순간만 알아차리고, 그때 클립보드를 읽습니다. 화면 내용은 읽거나 저장하지 않습니다.</string>
   <string name="send_text">ClipRoom으로 보내기</string>
   <string name="tile_send">클립보드 보내기</string>
+  <string name="send_files">기기로 파일 보내기</string>
 </resources>

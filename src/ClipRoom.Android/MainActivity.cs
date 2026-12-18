@@ -14,6 +14,7 @@ using Uri = Android.Net.Uri;
 
 namespace ClipRoom.Droid;
 
+[MetaData("android.app.shortcuts", Resource = "@xml/shortcuts")]
 [Activity(Name = "app.cliproom.MainActivity", Label = "ClipRoom", MainLauncher = true, Exported = true, LaunchMode = LaunchMode.SingleTask, WindowSoftInputMode = SoftInput.AdjustResize,
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.SmallestScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.Keyboard | ConfigChanges.KeyboardHidden | ConfigChanges.UiMode)]
 public class MainActivity : Activity
@@ -46,7 +47,7 @@ public class MainActivity : Activity
     View inviteCard = null!;
     Button openInvite = null!, scan = null!;
     string? shownTicket;
-    LinearLayout status = null!, devices = null!, clips = null!, todoSection = null!, todo = null!;
+    LinearLayout status = null!, devices = null!, clips = null!, todoSection = null!, todo = null!, files = null!;
     Button pause = null!;
 
     LinearLayout updateCard = null!;
@@ -71,6 +72,7 @@ public class MainActivity : Activity
         SetContentView(Build());
         inSettings = state?.GetBoolean("settings") == true;
         session.Changed += RefreshSoon;
+        session.Node.TransfersChanged += RefreshSoon;
         if (Hub.InRoom) ClipService.Run(this);
     }
 
@@ -83,6 +85,7 @@ public class MainActivity : Activity
     protected override void OnDestroy()
     {
         session.Changed -= RefreshSoon;
+        session.Node.TransfersChanged -= RefreshSoon;
         base.OnDestroy();
     }
 
@@ -259,6 +262,7 @@ public class MainActivity : Activity
         openInvite = ui.Button("기기 초대", Ui.Kind.Outline, () => ShowInvite(false));
 
         devices = ui.Card();
+        files = ui.Card();
         clips = ui.Card();
         noClips = ui.Small("아무 기기에서나 글이나 이미지를 복사하면 모든 기기에 바로 들어옵니다.");
         todo = ui.Card();
@@ -267,7 +271,9 @@ public class MainActivity : Activity
         var leave = ui.Button("방 나가기", Ui.Kind.Danger, () => { Hub.Leave(); Refresh(); });
 
         inside = ui.Stack(24, ui.Stack(8, roomTitle, statusLine), photo, openInvite, inviteCard, todoSection,
-            ui.Stack(8, ui.Label("최근 복사"), noClips, clips), ui.Stack(8, ui.Label("기기"), devices),
+            ui.Stack(8, ui.Label("최근 복사"), noClips, clips),
+            ui.Stack(8, ui.Label("파일"), ui.Small("다른 앱에서 공유를 누르고 기기를 고르면 그 기기로 보냅니다. 받은 파일은 다운로드 폴더에 저장됩니다."), files),
+            ui.Stack(8, ui.Label("기기"), devices),
             ui.Line(8, Ui.Grow(pause), Ui.Grow(leave)));
     }
 
@@ -626,8 +632,9 @@ public class MainActivity : Activity
             remove.Click += (_, _) => RemoveDevice(d.Id);
             devices.AddView(ui.Rule());
             devices.AddView(ui.Row(ui.Icon(d.Platform == "android" ? Resource.Drawable.ic_phone : Resource.Drawable.ic_window), d.Name,
-                sure ? "다시 초대해야 들어올 수 있습니다" : d.Connected ? "연결됨" : "연결 안 됨", remove));
+                sure ? "다시 초대해야 들어올 수 있습니다" : !d.Connected ? "연결 안 됨" : d.TakesFiles ? "연결됨" : "연결됨 · 업데이트해야 파일을 받을 수 있습니다", remove));
         }
+        RefreshFiles();
 
         var history = session.Node.History;
         Ui.Show(noClips, history.Count == 0);
@@ -640,6 +647,59 @@ public class MainActivity : Activity
             var end = ui.Icon(done ? Resource.Drawable.ic_check : Resource.Drawable.ic_copy, 16, done ? Resource.Color.positive : Resource.Color.faint);
             clips.AddView(ui.Row(Picture(clip.Content), clip.Content.Preview(), $"{clip.OriginName} · {Ago(clip.At)}", end, () => CopyAgain(clip)));
         }
+    }
+
+    void RefreshFiles()
+    {
+        var transfers = session.Node.Transfers;
+        Ui.Show(files, transfers.Count > 0);
+        files.RemoveAllViews();
+        foreach (var t in transfers)
+        {
+            if (files.ChildCount > 0) files.AddView(ui.Rule());
+            var size = ClipContent.FormatSize(t.Size);
+            var (note, color) = t.State switch
+            {
+                TransferState.Running => ($"{(t.Incoming ? $"{t.PeerName}에게서 받는 중" : $"{t.PeerName}에게 보내는 중")} · {ClipContent.FormatSize(t.Done)} / {size}", Resource.Color.muted),
+                TransferState.Done => ($"{(t.Incoming ? $"{t.PeerName}에게서 받음" : $"{t.PeerName}에게 보냄")} · {size} · {Ago(t.Started)}", Resource.Color.muted),
+                TransferState.Canceled => ($"멈춤 · {t.Problem ?? "멈췄습니다"}", Resource.Color.faint),
+                _ => ($"실패 · {t.Problem}", Resource.Color.danger),
+            };
+            View? end = null;
+            Action? tap = null;
+            if (t.State == TransferState.Running)
+            {
+                var stop = ui.Text("멈추기", 15, Resource.Color.muted);
+                stop.SetPadding(ui.Dp(8), ui.Dp(12), 0, ui.Dp(12));
+                stop.Click += (_, _) => t.Cancel();
+                end = stop;
+            }
+            else if (t.Incoming && t.Saved.Count > 0)
+            {
+                end = ui.Text("열기", 15, Resource.Color.primary, bold: true);
+                tap = () => Open(Sharing.OpenIntent(t));
+            }
+            var row = ui.Row(ui.Icon(t.Incoming ? Resource.Drawable.ic_down : Resource.Drawable.ic_up, color: t.State == TransferState.Running ? Resource.Color.primary : 0), t.Describe(), note, end, tap);
+            if (color != Resource.Color.muted) Recolor(row, note, ui.C(color));
+            if (t.State == TransferState.Running)
+            {
+                var bar = new ProgressBar(this, null, Android.Resource.Attribute.ProgressBarStyleHorizontal) { Max = 100, Progress = t.Percent, Indeterminate = false };
+                bar.ProgressTintList = Android.Content.Res.ColorStateList.ValueOf(ui.C(Resource.Color.primary));
+                bar.ProgressBackgroundTintList = Android.Content.Res.ColorStateList.ValueOf(ui.C(Resource.Color.line));
+                var holder = ui.Stack(0, row, bar);
+                bar.LayoutParameters = new LinearLayout.LayoutParams(MatchParent, ui.Dp(4)) { LeftMargin = ui.Dp(16), RightMargin = ui.Dp(16), BottomMargin = ui.Dp(12) };
+                files.AddView(holder);
+            }
+            else files.AddView(row);
+        }
+    }
+
+    /// <summary>The note of a row in another colour: found by its text.</summary>
+    static void Recolor(View view, string text, Color color)
+    {
+        if (view is TextView words && words.Text == text) { words.SetTextColor(color); return; }
+        if (view is ViewGroup group)
+            for (var i = 0; i < group.ChildCount; i++) Recolor(group.GetChildAt(i)!, text, color);
     }
 
     /// <summary>The first tap asks, the second one does it.</summary>

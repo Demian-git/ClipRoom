@@ -21,6 +21,8 @@ public sealed record SavedState
     /// <summary>An address typed by hand, for networks that block broadcast.</summary>
     public string? Address { get; init; }
     public bool Paused { get; init; }
+    /// <summary>Where received files go, when not the usual Downloads.</summary>
+    public string? FilesFolder { get; init; }
 }
 
 public sealed class StateStore(string path)

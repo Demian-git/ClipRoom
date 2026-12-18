@@ -57,6 +57,9 @@ static class Hub
             Say($"“{Session.EvictedFrom}” 방에서 내보내졌습니다");
         };
         Session.WatchForUpdates(Updater);
+        Session.Node.FileSaver = new DownloadsSaver(app);
+        Session.Node.MembershipChanged += UpdateShortcuts;
+        UpdateShortcuts();
         watch = new WatchNetwork();
         ((ConnectivityManager)app.GetSystemService(Context.ConnectivityService)!).RegisterDefaultNetworkCallback(watch);
     }
@@ -71,6 +74,20 @@ static class Hub
             last = network.NetworkHandle;
             if (changed) Session.Node.Reconnect(); else Session.Node.Hurry();
         }
+    }
+
+    static string shortcutsFor = "";
+
+    static void UpdateShortcuts()
+    {
+        var membership = Session.Node.Membership;
+        var key = string.Join('|', membership?.Known.Select(k => $"{k.Id}{k.Name}{k.Platform}") ?? []);
+        lock (main)
+        {
+            if (key == shortcutsFor) return;
+            shortcutsFor = key;
+        }
+        Sharing.UpdateShortcuts(app, membership, Session.Node.DeviceId);
     }
 
     public static void Entered()

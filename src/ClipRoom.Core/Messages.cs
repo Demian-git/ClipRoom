@@ -7,11 +7,19 @@ namespace ClipRoom.Core;
 static class FrameType
 {
     public const byte Hello = 1, Ping = 2, ClipStart = 3, ClipData = 4, Bye = 5, Knock = 6, Welcome = 7,
-        Wait = 8, Refused = 9, Left = 10, Move = 11, Removed = 12;
+        Wait = 8, Refused = 9, Left = 10, Move = 11, Removed = 12,
+        // Files, to one device. Older versions skip frame types they do not know, and are never sent these anyway.
+        FileBegin = 13, FileStart = 14, FileData = 15, FileEnd = 16, FileCancel = 17;
 }
 
 /// <param name="Signature">By the key of the device, over this very connection: see <see cref="PeerLink"/>.</param>
-sealed record HelloMessage(Guid Device, Guid Session, string Name, string Platform, byte[] PublicKey, byte[]? Signature = null);
+/// <param name="Files">It takes files (0.3 and later).</param>
+sealed record HelloMessage(Guid Device, Guid Session, string Name, string Platform, byte[] PublicKey, byte[]? Signature = null, bool Files = false);
+
+/// <summary>Files follow, each as FileStart and FileData frames, then FileEnd.</summary>
+sealed record FileBeginMessage(Guid Id, string Name, int Count, long Size);
+sealed record FileStartMessage(string Path, long Size);
+sealed record FileIdMessage(Guid Id);
 
 /// <summary>Who is asking to come in, for the person who decides.</summary>
 sealed record KnockMessage(Guid Device, string Name, string Platform);
@@ -62,6 +70,9 @@ sealed record MemberBeacon(Guid Device, int Port, bool Bye = false);
 [JsonSerializable(typeof(WelcomeMessage))]
 [JsonSerializable(typeof(KnockMessage))]
 [JsonSerializable(typeof(MoveMessage))]
+[JsonSerializable(typeof(FileBeginMessage))]
+[JsonSerializable(typeof(FileStartMessage))]
+[JsonSerializable(typeof(FileIdMessage))]
 [JsonSerializable(typeof(Packet))]
 [JsonSerializable(typeof(MemberBeacon))]
 [JsonSerializable(typeof(SavedState))]

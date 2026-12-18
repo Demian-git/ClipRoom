@@ -10,7 +10,9 @@ namespace ClipRoom.Droid;
 public class ClipService : Service
 {
     const int Id = 1;
-    const string Channel = "room", Toggle = "toggle", Door = "guests", Allow = "allow", Refuse = "refuse";
+    const string Channel = "room", Toggle = "toggle", Door = "guests", Allow = "allow", Refuse = "refuse", Moving = "transfers", Arrived = "received";
+    const int FileId = 2;
+    readonly Dictionary<Guid, (TransferState State, int Percent)> notified = [];
     static readonly Handler main = new(Looper.MainLooper!);
     static ClipService? running;
     readonly HashSet<Guid> asked = [];
@@ -30,8 +32,11 @@ public class ClipService : Service
         var manager = (NotificationManager)GetSystemService(NotificationService)!;
         manager.CreateNotificationChannel(new NotificationChannel(Channel, "연결된 방", NotificationImportance.Low));
         manager.CreateNotificationChannel(new NotificationChannel(Door, "들어오려는 기기", NotificationImportance.High));
+        manager.CreateNotificationChannel(new NotificationChannel(Moving, "파일 보내고 받는 중", NotificationImportance.Low));
+        manager.CreateNotificationChannel(new NotificationChannel(Arrived, "받은 파일", NotificationImportance.Default));
         running = this;
         Hub.Session.Changed += Refresh;
+        Hub.Session.Node.TransfersChanged += RefreshTransfersSoon;
     }
 
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
@@ -46,9 +51,54 @@ public class ClipService : Service
     public override void OnDestroy()
     {
         Hub.Session.Changed -= Refresh;
+        Hub.Session.Node.TransfersChanged -= RefreshTransfersSoon;
         running = null;
         foreach (var id in asked) ((NotificationManager)GetSystemService(NotificationService)!).Cancel(id.ToString(), Id);
         base.OnDestroy();
+    }
+
+    void RefreshTransfersSoon() => main.Post(RefreshTransfers);
+
+    /// <summary>A progress bar while it runs, then one line on how it ended.</summary>
+    void RefreshTransfers()
+    {
+        var manager = (NotificationManager)GetSystemService(NotificationService)!;
+        foreach (var t in Hub.Session.Node.Transfers)
+        {
+            var now = (t.State, t.Percent);
+            if (notified.TryGetValue(t.Id, out var before) ? before == now : t.State != TransferState.Running) continue;
+            notified[t.Id] = now;
+            var tag = t.Id.ToString();
+            if (t.State == TransferState.Running)
+            {
+                manager.Notify(tag, FileId, new Notification.Builder(this, Moving)
+                    .SetSmallIcon(t.Incoming ? Resource.Drawable.ic_down : Resource.Drawable.ic_up)!
+                    .SetColor(GetColor(Resource.Color.primary))!
+                    .SetContentTitle(t.Describe())!
+                    .SetContentText(t.Incoming ? $"{t.PeerName}에게서 받는 중" : $"{t.PeerName}에게 보내는 중")!
+                    .SetProgress(100, t.Percent, false)!
+                    .SetOngoing(true)!
+                    .SetOnlyAlertOnce(true)!
+                    .SetGroup(Moving)!
+                    .Build());
+                continue;
+            }
+            manager.Cancel(tag, FileId);
+            // A file sent is no news; one that arrived is, and so is one that did not get through.
+            if (t is { State: TransferState.Done, Incoming: false }) continue;
+            var done = t.State == TransferState.Done;
+            var open = PendingIntent.GetActivity(this, t.Id.GetHashCode(), done ? Sharing.OpenIntent(t) : new Intent(this, typeof(MainActivity)).AddFlags(ActivityFlags.NewTask),
+                PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
+            manager.Notify(tag, FileId, new Notification.Builder(this, done ? Arrived : Moving)
+                .SetSmallIcon(t.Incoming ? Resource.Drawable.ic_down : Resource.Drawable.ic_up)!
+                .SetColor(GetColor(Resource.Color.primary))!
+                .SetContentTitle(done ? $"받음: {t.Describe()}" : t.State == TransferState.Canceled ? $"멈춤: {t.Describe()}" : $"실패: {t.Describe()}")!
+                .SetContentText(done ? $"{t.PeerName}에게서 · 다운로드 폴더" : t.Problem ?? "")!
+                .SetContentIntent(open)!
+                .SetAutoCancel(true)!
+                .SetGroup(Arrived)!
+                .Build());
+        }
     }
 
     void RefreshGuests()

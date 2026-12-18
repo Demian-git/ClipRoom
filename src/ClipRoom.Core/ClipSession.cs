@@ -137,6 +137,10 @@ public sealed class ClipSession : IDisposable
 
     public void SetPaused(bool paused) => Update(s => s with { Paused = paused });
 
+    /// <summary>Chosen by the user; null for the default.</summary>
+    public string? FilesFolder { get { lock (gate) return state.FilesFolder; } }
+    public void SetFilesFolder(string? folder) => Update(s => s with { FilesFolder = folder });
+
     /// <summary>False when the text is no address. Empty clears it.</summary>
     public bool SetAddress(string text)
     {

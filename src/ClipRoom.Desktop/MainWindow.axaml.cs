@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using ClipRoom.Core;
 
@@ -71,6 +72,10 @@ public partial class MainWindow : Window
         Autostart.IsVisible = OperatingSystem.IsWindows();
         Autostart.IsCheckedChanged += (_, _) => { if (OperatingSystem.IsWindows()) Startup.Set(Autostart.IsChecked == true); };
 
+        OpenFilesFolder.Click += (_, _) => { Directory.CreateDirectory(FilesFolder); FileDrop.Reveal(FilesFolder); };
+        ChangeFilesFolder.Click += async (_, _) => await ChooseFilesFolder();
+        ResetFilesFolder.Click += (_, _) => { session.SetFilesFolder(null); ShowSettings(true); };
+
         VersionText.Text = Updater.Current.ToString();
         CheckUpdate.Click += async (_, _) => await Check();
         InstallUpdate.Click += async (_, _) => await Install();
@@ -81,6 +86,23 @@ public partial class MainWindow : Window
 
     public bool ClipboardFailed { set => ClipboardError.IsVisible = value; }
 
+    /// <summary>Where received files go now.</summary>
+    public string FilesFolder => session.FilesFolder is { Length: > 0 } chosen ? chosen : FileDrop.DefaultFolder();
+
+    async Task ChooseFilesFolder()
+    {
+        var start = Directory.Exists(FilesFolder) ? await StorageProvider.TryGetFolderFromPathAsync(new Uri(FilesFolder)) : null;
+        var picked = await StorageProvider.OpenFolderPickerAsync(new Avalonia.Platform.Storage.FolderPickerOpenOptions
+        {
+            Title = "받은 파일을 저장할 폴더", AllowMultiple = false, SuggestedStartLocation = start,
+        });
+        if (picked.FirstOrDefault()?.TryGetLocalPath() is { } path)
+        {
+            session.SetFilesFolder(path == FileDrop.DefaultFolder() ? null : path);
+            ShowSettings(true);
+        }
+    }
+
     void ShowSettings(bool on)
     {
         inSettings = on;
@@ -89,6 +111,9 @@ public partial class MainWindow : Window
             DeviceName.Text = session.Node.DeviceName;
             LocalAddress.Text = ClipNode.LocalAddress ?? "네트워크에 연결되지 않음";
             if (OperatingSystem.IsWindows()) Autostart.IsChecked = Startup.IsOn;
+            FilesFolderText.Text = FilesFolder;
+            ToolTip.SetTip(FilesFolderText, FilesFolder);
+            ResetFilesFolder.IsVisible = session.FilesFolder is not null;
         }
         Refresh();
     }
@@ -299,16 +324,8 @@ public partial class MainWindow : Window
         Code.Foreground = Res<IBrush>(members.Count == 0 ? "Highlight" : "Text");
         Pause.Content = paused ? "다시 공유" : "일시정지";
 
-        Devices.Children.Clear();
-        Devices.Children.Add(DeviceRow(session.Node.DeviceName, "이 기기", "windows", true, null));
-        foreach (var d in session.Node.Devices)
-        {
-            var sure = removing == d.Id;
-            var remove = new Button { Classes = { sure ? "danger" : "plain" }, Content = sure ? "정말 내보내기" : "내보내기", VerticalAlignment = VerticalAlignment.Center };
-            remove.Click += (_, _) => RemoveDevice(d.Id);
-            Avalonia.Automation.AutomationProperties.SetName(remove, $"{d.Name} {remove.Content}");
-            Devices.Children.Add(DeviceRow(d.Name, sure ? "다시 초대해야 들어올 수 있습니다" : d.Connected ? "연결됨" : "연결 안 됨", d.Platform, false, remove));
-        }
+        RefreshDevices();
+        RefreshFiles();
 
         var history = session.Node.History;
         NoClips.IsVisible = history.Count == 0;
@@ -322,6 +339,115 @@ public partial class MainWindow : Window
             ToolTip.SetTip(row, "다시 복사");
             row.Click += (_, _) => CopyAgain(clip);
             Clips.Children.Add(row);
+        }
+    }
+
+    string shownDevices = "";
+
+    void RefreshDevices()
+    {
+        var devices = session.Node.Devices;
+        // Rebuilt only when something shown changes: rows must not be replaced under a drag.
+        var key = string.Join('|', devices.Select(d => $"{d.Id}{d.Name}{d.Connected}{d.TakesFiles}")) + removing + session.Node.DeviceName;
+        if (key == shownDevices) return;
+        shownDevices = key;
+        Devices.Children.Clear();
+        Devices.Children.Add(DeviceRow(session.Node.DeviceName, "이 기기", "windows", true, null));
+        foreach (var d in devices)
+        {
+            var sure = removing == d.Id;
+            var remove = new Button { Classes = { sure ? "danger" : "plain" }, Content = sure ? "정말 내보내기" : "내보내기", VerticalAlignment = VerticalAlignment.Center };
+            remove.Click += (_, _) => RemoveDevice(d.Id);
+            Avalonia.Automation.AutomationProperties.SetName(remove, $"{d.Name} {remove.Content}");
+            var note = sure ? "다시 초대해야 들어올 수 있습니다"
+                : !d.Connected ? "연결 안 됨"
+                : d.TakesFiles ? "연결됨" : "연결됨 · 업데이트해야 파일을 받을 수 있습니다";
+            var row = DeviceRow(d.Name, note, d.Platform, false, remove);
+            if (d.Connected && d.TakesFiles)
+            {
+                // A background, even a clear one, makes the whole row a target, not only its words.
+                row.Background = Brushes.Transparent;
+                TakeDrops(row, d);
+            }
+            Devices.Children.Add(row);
+        }
+    }
+
+    void TakeDrops(Border row, RoomDevice device)
+    {
+        DragDrop.SetAllowDrop(row, true);
+        // The row is tinted in place: replacing it under the pointer would lose the drag.
+        void Lit(bool on) => row.Background = on ? Res<IBrush>("PrimaryTint") : Brushes.Transparent;
+        void Over(object? _, DragEventArgs e)
+        {
+            var files = e.DataTransfer.Contains(DataFormat.File);
+            e.DragEffects = files ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+            Lit(files);
+        }
+        row.AddHandler(DragDrop.DragEnterEvent, Over);
+        row.AddHandler(DragDrop.DragOverEvent, Over);
+        row.AddHandler(DragDrop.DragLeaveEvent, (_, _) => Lit(false));
+        row.AddHandler(DragDrop.DropEvent, async (_, e) =>
+        {
+            Lit(false);
+            e.Handled = true;
+            var paths = (e.DataTransfer.TryGetFiles() ?? []).Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
+            await Send(device, paths);
+        });
+    }
+
+    async Task Send(RoomDevice device, List<string> paths)
+    {
+        FilesError.IsVisible = false;
+        List<OutgoingFile> files;
+        try { files = await Task.Run(() => FileDrop.Collect(paths)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { files = []; }
+        var problem = files.Count == 0 ? "보낼 파일이 없습니다. 빈 폴더는 보내지 않습니다."
+            : session.Node.SendFiles(device.Id, files) is null ? $"{device.Name}이(가) 연결되어 있지 않습니다." : null;
+        FilesError.Text = problem ?? "";
+        FilesError.IsVisible = problem is not null;
+        Refresh();
+    }
+
+    void RefreshFiles()
+    {
+        var transfers = session.Node.Transfers;
+        FilesCard.IsVisible = transfers.Count > 0;
+        Files.Children.Clear();
+        foreach (var t in transfers)
+        {
+            var size = ClipContent.FormatSize(t.Size);
+            var (note, color) = t.State switch
+            {
+                TransferState.Running => ($"{(t.Incoming ? $"{t.PeerName}에게서 받는 중" : $"{t.PeerName}에게 보내는 중")} · {ClipContent.FormatSize(t.Done)} / {size}", "Muted"),
+                TransferState.Done => ($"{(t.Incoming ? $"{t.PeerName}에게서 받음" : $"{t.PeerName}에게 보냄")} · {size} · {Ago(t.Started)}", "Muted"),
+                TransferState.Canceled => ($"멈춤 · {t.Problem ?? "멈췄습니다"}", "Faint"),
+                _ => ($"실패 · {t.Problem}", "Danger"),
+            };
+            Control? end = null;
+            if (t.State == TransferState.Running)
+            {
+                var stop = new Button { Classes = { "plain" }, Content = "멈추기", VerticalAlignment = VerticalAlignment.Center };
+                stop.Click += (_, _) => t.Cancel();
+                end = stop;
+            }
+            else if (t.Incoming && t.Saved.Count > 0)
+            {
+                var open = new Button { Classes = { "plain" }, Content = "열기", VerticalAlignment = VerticalAlignment.Center };
+                open.Click += (_, _) => FileDrop.Reveal(t.Saved[0]);
+                end = open;
+            }
+            var body = RowBody(Glyph(t.Incoming ? "IconDown" : "IconUp", 20, t.State == TransferState.Running ? "Primary" : "Muted"), t.Describe(), note, end);
+            ((TextBlock)((StackPanel)body.Children[1]).Children[1]).Foreground = Res<IBrush>(color);
+            var content = new StackPanel { Spacing = 8, Children = { body } };
+            if (t.State == TransferState.Running) content.Children.Add(new ProgressBar { Minimum = 0, Maximum = 100, Value = t.Percent });
+            Files.Children.Add(new Border
+            {
+                MinHeight = 56, Padding = new Thickness(16, 8),
+                BorderBrush = Res<IBrush>("LineQuiet"), BorderThickness = new Thickness(0, Files.Children.Count == 0 ? 0 : 1, 0, 0),
+                Child = content,
+            });
         }
     }
 

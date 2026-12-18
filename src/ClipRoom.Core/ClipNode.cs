@@ -32,7 +32,7 @@ public sealed record NearbyRoom(Guid Invite, string Name, string Host, bool Stan
 }
 public sealed record Member(Guid Id, string Name, string Platform);
 /// <summary>Any device of this room, also one that is off.</summary>
-public sealed record RoomDevice(Guid Id, string Name, string Platform, bool Connected);
+public sealed record RoomDevice(Guid Id, string Name, string Platform, bool Connected, bool TakesFiles = false);
 /// <summary>A device that has the code and waits for someone to say yes.</summary>
 public sealed record Guest(Guid Id, string Name, string Platform);
 public enum JoinResult { Joined, WrongCode, Unreachable, Refused, NoAnswer }
@@ -153,6 +153,7 @@ public sealed class ClipNode : IDisposable
 
     // ---- State for the screen ----
 
+    public Guid DeviceId => options.DeviceId;
     public int UdpPort => discovery.Port;
     public int TcpPort => tcpPort;
     public static string? LocalAddress => Discovery.LocalAddress();
@@ -181,7 +182,7 @@ public sealed class ClipNode : IDisposable
     {
         get
         {
-            lock (gate) return [.. (membership?.Known ?? []).Select(k => new RoomDevice(k.Id, k.Name, k.Platform, links.ContainsKey(k.Id)))
+            lock (gate) return [.. (membership?.Known ?? []).Select(k => new RoomDevice(k.Id, k.Name, k.Platform, links.ContainsKey(k.Id), links.TryGetValue(k.Id, out var l) && l.Peer.Files))
                 .OrderByDescending(d => d.Connected).ThenBy(d => d.Name, StringComparer.CurrentCulture)];
         }
     }
@@ -770,7 +771,7 @@ public sealed class ClipNode : IDisposable
 
     // ---- Connections ----
 
-    HelloMessage Me() => new(options.DeviceId, session, name, options.Platform, publicKey);
+    HelloMessage Me() => new(options.DeviceId, session, name, options.Platform, publicKey, Files: true);
 
     /// <summary>
     /// Both sides may dial, since either may be behind a firewall. The smaller id goes first and the
@@ -896,6 +897,8 @@ public sealed class ClipNode : IDisposable
             link.Moved += OnMoved;
             link.Removed += OnRemoved;
             link.PeerLeft += OnPeerLeft;
+            link.IncomingFiles = OnIncomingFiles;
+            link.SaveFile = (t, path, size) => (FileSaver ?? throw new IOException("No folder.")).Create(t.Id, path, size);
             latest = current;
         }
         old?.Dispose();
@@ -916,6 +919,74 @@ public sealed class ClipNode : IDisposable
         if (old.Peer.Session != link.Peer.Session || link.OpenedAt - old.OpenedAt > 8000) return true;
         var iAmSmaller = options.DeviceId.CompareTo(link.Peer.Device) < 0;
         return link.Dialed == iAmSmaller;
+    }
+
+    // ---- Files ----
+
+    const int KeptTransfers = 20;
+    readonly List<Transfer> transfers = [];
+    long transfersShownAt;
+
+    /// <summary>Where received files go. Without one, this device refuses files.</summary>
+    public IFileSaver? FileSaver { get; set; }
+
+    /// <summary>Newest first, running ones included.</summary>
+    public IReadOnlyList<Transfer> Transfers { get { lock (transfers) return [.. transfers]; } }
+
+    /// <summary>Progress, a few times a second at most, and every end.</summary>
+    public event Action? TransfersChanged;
+    public event Action<Transfer>? TransferEnded;
+
+    /// <summary>Null when that device is not connected, or too old for files.</summary>
+    public Transfer? SendFiles(Guid device, IReadOnlyList<OutgoingFile> files, string? name = null)
+    {
+        if (files.Count == 0) return null;
+        PeerLink? link;
+        lock (gate) links.TryGetValue(device, out link);
+        if (link is not { Peer.Files: true }) return null;
+        var transfer = Track(new Transfer(Guid.NewGuid(), device, link.Peer.Name, incoming: false, name ?? FileNames.NameFor(files),
+            files.Count, files.Sum(f => f.Size), OnTransferChanged));
+        link.Send(transfer, files);
+        return transfer;
+    }
+
+    Transfer? OnIncomingFiles(PeerLink link, FileBeginMessage begin)
+    {
+        if (FileSaver is null) return null;
+        return Track(new Transfer(begin.Id, link.Peer.Device, link.Peer.Name, incoming: true, Core.Room.CleanName(begin.Name) is { Length: > 0 } n ? n : "파일",
+            begin.Count, begin.Size, OnTransferChanged));
+    }
+
+    Transfer Track(Transfer transfer)
+    {
+        lock (transfers)
+        {
+            transfers.Insert(0, transfer);
+            // Old finished ones go; running ones stay however many there are.
+            for (var i = transfers.Count - 1; i >= 0 && transfers.Count > KeptTransfers; i--)
+                if (transfers[i].State != TransferState.Running) transfers.RemoveAt(i);
+        }
+        TransfersChanged?.Invoke();
+        return transfer;
+    }
+
+    void OnTransferChanged(Transfer transfer)
+    {
+        var now = Environment.TickCount64;
+        if (transfer.State == TransferState.Running)
+        {
+            var last = Volatile.Read(ref transfersShownAt);
+            if (now - last < 300 || Interlocked.CompareExchange(ref transfersShownAt, now, last) != last) return;
+        }
+        else TransferEnded?.Invoke(transfer);
+        TransfersChanged?.Invoke();
+    }
+
+    /// <summary>Takes finished ones off the list.</summary>
+    public void ClearTransfers()
+    {
+        lock (transfers) transfers.RemoveAll(t => t.State != TransferState.Running);
+        TransfersChanged?.Invoke();
     }
 
     void OnClosed(PeerLink link)

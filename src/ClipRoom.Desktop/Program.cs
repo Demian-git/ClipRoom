@@ -8,6 +8,11 @@ static class Program
     public static void Main(string[] args)
     {
         SelfUpdate.Finish(args);
+        if (OperatingSystem.IsWindows())
+        {
+            if (args.Contains(Install.RemoveArgument)) { Install.Remove(); return; }
+            if (Install.Moved(args)) return;
+        }
         // A second start only brings the running window forward.
         using var show = OperatingSystem.IsWindows() ? new EventWaitHandle(false, EventResetMode.AutoReset, "ClipRoom.Show", out var first) : Solo(out first);
         if (!first) { show?.Set(); return; }

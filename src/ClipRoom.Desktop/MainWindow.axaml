@@ -102,6 +102,13 @@
           </StackPanel>
 
           <StackPanel Spacing="8">
+            <TextBlock Classes="label" Text="파일" />
+            <TextBlock x:Name="FilesHint" Classes="small wrap" Text="파일이나 폴더를 위 목록의 기기 위로 끌어다 놓으면 그 기기로 보냅니다." />
+            <TextBlock x:Name="FilesError" Classes="error" IsVisible="False" />
+            <Border x:Name="FilesCard" Classes="card" IsVisible="False"><StackPanel x:Name="Files" /></Border>
+          </StackPanel>
+
+          <StackPanel Spacing="8">
             <TextBlock Classes="label" Text="최근 복사" />
             <TextBlock x:Name="NoClips" Classes="small wrap" Text="아무 기기에서나 글이나 이미지를 복사하면 모든 기기에 바로 들어옵니다." />
             <Border x:Name="ClipsCard" Classes="card"><StackPanel x:Name="Clips" /></Border>
@@ -126,6 +133,15 @@
             <TextBlock Classes="label" Text="이 기기 주소" />
             <SelectableTextBlock x:Name="LocalAddress" FontFamily="{StaticResource Mono}" />
             <TextBlock Classes="small wrap" Text="다른 기기에서 방이 안 보일 때 이 주소를 입력하세요." />
+          </StackPanel>
+          <StackPanel Spacing="8">
+            <TextBlock Classes="label" Text="받은 파일 저장 위치" />
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+              <TextBlock x:Name="FilesFolderText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontFamily="{StaticResource Mono}" FontSize="13" />
+              <Button x:Name="OpenFilesFolder" Grid.Column="1" Classes="plain" Content="열기" />
+              <Button x:Name="ChangeFilesFolder" Grid.Column="2" Content="변경" />
+            </Grid>
+            <Button x:Name="ResetFilesFolder" Classes="plain" Content="다운로드 폴더로 되돌리기" HorizontalAlignment="Left" Margin="-8,0,0,0" />
           </StackPanel>
           <CheckBox x:Name="Autostart" Content="Windows를 켤 때 함께 시작" />
           <TextBlock Classes="small wrap" Text="창을 닫아도 작업 표시줄 알림 영역에서 계속 공유합니다. 완전히 끄려면 알림 영역 아이콘을 오른쪽 클릭해 종료를 고르세요." />

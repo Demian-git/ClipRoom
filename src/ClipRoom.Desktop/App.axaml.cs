@@ -29,6 +29,8 @@ public partial class App : Application
                 // Windows often takes a home Wi-Fi for public and then drops what others send first.
                 options => options with { Sweep = true });
             window = new MainWindow(session, Put);
+            session.Node.FileSaver = new FolderSaver(() => window.FilesFolder);
+            session.Node.TransfersChanged += RefreshSoon;
             if (OperatingSystem.IsWindows())
             {
                 try { clipboard = new WinClipboard(content => session.Copied(content)); }

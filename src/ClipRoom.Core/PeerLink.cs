@@ -29,6 +29,9 @@ sealed class PeerLink : IDisposable
     public event Action<PeerLink, MoveMessage>? Moved;
     /// <summary>This device was removed from the room.</summary>
     public event Action<PeerLink>? Removed;
+    /// <summary>The other side starts sending files: where they go, or null to refuse them.</summary>
+    public Func<PeerLink, FileBeginMessage, Transfer?>? IncomingFiles { get; set; }
+    public Func<Transfer, string, long, ISavedFile>? SaveFile { get; set; }
 
     PeerLink(SecureChannel channel, Room room, HelloMessage peer, bool dialed)
     {
@@ -72,6 +75,7 @@ sealed class PeerLink : IDisposable
         _ = Task.Run(() => Run(ReceiveLoop));
         _ = Task.Run(() => Run(SendLoop));
         _ = Task.Run(() => Run(PingLoop));
+        _ = Task.Run(() => Run(FileLoop));
     }
 
     /// <summary>Only the newest clip matters: a new one replaces whatever is still being sent.</summary>
@@ -121,12 +125,24 @@ sealed class PeerLink : IDisposable
 
     async Task ReceiveLoop(CancellationToken ct)
     {
+        try { await Receive(ct); }
+        // Only this loop touches what is being received.
+        finally { StopReceiving(TransferState.Failed, "연결이 끊겼습니다"); }
+    }
+
+    async Task Receive(CancellationToken ct)
+    {
         ClipStartMessage? start = null;
         var data = new MemoryStream();
         while (true)
         {
             var (type, body) = await channel.ReceiveAsync(ct);
             Volatile.Write(ref lastHeard, Environment.TickCount64);
+            if (type is >= FrameType.FileBegin and <= FrameType.FileCancel)
+            {
+                await OnFileFrame(type, body, ct);
+                continue;
+            }
             switch (type)
             {
                 case FrameType.ClipStart:
@@ -171,6 +187,177 @@ sealed class PeerLink : IDisposable
         }
     }
 
+    // ---- Files ----
+
+    sealed record Outgoing(Transfer Transfer, IReadOnlyList<OutgoingFile> Files);
+    readonly Queue<Outgoing> queued = new();
+    readonly SemaphoreSlim filesWaiting = new(0);
+    Transfer? sending, receiving;
+    /// <summary>Sent whole; done once the other side says it kept them.</summary>
+    readonly Dictionary<Guid, Transfer> unconfirmed = [];
+    ISavedFile? file;
+    long fileLeft;
+
+    /// <summary>One transfer after the other; clips still pass in between, frame by frame.</summary>
+    public void Send(Transfer transfer, IReadOnlyList<OutgoingFile> files)
+    {
+        lock (queued)
+        {
+            if (Volatile.Read(ref closed) != 0) { transfer.End(TransferState.Failed, "연결이 끊겼습니다"); return; }
+            queued.Enqueue(new Outgoing(transfer, files));
+        }
+        filesWaiting.Release();
+    }
+
+    async Task FileLoop(CancellationToken ct)
+    {
+        var buffer = new byte[SecureChannel.MaxPlain - 1];
+        while (true)
+        {
+            await filesWaiting.WaitAsync(ct);
+            Outgoing next;
+            lock (queued) next = queued.Dequeue();
+            var t = next.Transfer;
+            if (t.State != TransferState.Running) continue;
+            Volatile.Write(ref sending, t);
+            await channel.SendAsync(FrameType.FileBegin, Serialize(new FileBeginMessage(t.Id, t.Name, t.Count, t.Size), Core.Json.Default.FileBeginMessage), ct);
+            foreach (var f in next.Files)
+            {
+                if (t.State != TransferState.Running) break;
+                Stream input;
+                try { input = f.Open(); }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    t.End(TransferState.Failed, $"{f.Path}을(를) 열지 못했습니다");
+                    break;
+                }
+                await using (input)
+                {
+                    await channel.SendAsync(FrameType.FileStart, Serialize(new FileStartMessage(f.Path, f.Size), Core.Json.Default.FileStartMessage), ct);
+                    for (var left = f.Size; left > 0 && t.State == TransferState.Running;)
+                    {
+                        int n;
+                        try { n = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, left)), ct); }
+                        catch (Exception e) when (e is not OperationCanceledException) { n = -1; }
+                        if (n <= 0)
+                        {
+                            t.End(TransferState.Failed, $"{f.Path}을(를) 읽지 못했습니다");
+                            break;
+                        }
+                        await channel.SendAsync(FrameType.FileData, buffer.AsMemory(0, n), ct);
+                        left -= n;
+                        t.Advance(n);
+                    }
+                }
+            }
+            var id = Serialize(new FileIdMessage(t.Id), Core.Json.Default.FileIdMessage);
+            if (t.State == TransferState.Running)
+            {
+                lock (unconfirmed) unconfirmed[t.Id] = t;
+                await channel.SendAsync(FrameType.FileEnd, id, ct);
+            }
+            else await channel.SendAsync(FrameType.FileCancel, id, ct);
+            Volatile.Write(ref sending, null);
+        }
+    }
+
+    static byte[] Serialize<T>(T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type) => JsonSerializer.SerializeToUtf8Bytes(value, type);
+
+    /// <summary>Frames of a transfer this side gave up on are skipped until the next one begins.</summary>
+    async Task OnFileFrame(byte type, ReadOnlyMemory<byte> body, CancellationToken ct)
+    {
+        if (receiving is { State: not TransferState.Running }) StopReceiving(null, null);
+        switch (type)
+        {
+            case FrameType.FileBegin:
+                StopReceiving(TransferState.Failed, "보낸 쪽이 중간에 다른 전송을 시작했습니다");
+                var begin = JsonSerializer.Deserialize(body.Span, Core.Json.Default.FileBeginMessage);
+                if (begin is not { Count: > 0 and <= 100_000, Size: >= 0 }) throw new InvalidDataException("Bad file header.");
+                receiving = IncomingFiles?.Invoke(this, begin);
+                if (receiving is null) await channel.SendAsync(FrameType.FileCancel, Serialize(new FileIdMessage(begin.Id), Core.Json.Default.FileIdMessage), ct);
+                else { var id = begin.Id; receiving.CancelRequested += () => _ = SendCancel(id); }
+                break;
+            case FrameType.FileStart when receiving is { } t:
+                var start = JsonSerializer.Deserialize(body.Span, Core.Json.Default.FileStartMessage);
+                if (file is not null || start is not { Size: >= 0 } || t.Done + start.Size > t.Size) { Fail("파일 정보가 올바르지 않습니다"); break; }
+                try { file = SaveFile!(t, FileNames.Clean(start.Path) ?? "파일", start.Size); }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    Fail("저장하지 못했습니다: " + e.Message);
+                    break;
+                }
+                fileLeft = start.Size;
+                if (fileLeft == 0) Keep();
+                break;
+            case FrameType.FileData when receiving is { } t:
+                if (file is null || body.Length > fileLeft) { Fail("파일 내용이 올바르지 않습니다"); break; }
+                try { await file.Stream.WriteAsync(body, ct); }
+                catch (Exception e) when (e is not OperationCanceledException) { Fail("저장하지 못했습니다: " + e.Message); break; }
+                fileLeft -= body.Length;
+                t.Advance(body.Length);
+                if (fileLeft == 0) Keep();
+                break;
+            case FrameType.FileEnd when receiving is { } t:
+                if (file is not null) { Fail("파일이 덜 왔습니다"); break; }
+                StopReceiving(TransferState.Done, null);
+                await channel.SendAsync(FrameType.FileEnd, Serialize(new FileIdMessage(t.Id), Core.Json.Default.FileIdMessage), ct);
+                break;
+            case FrameType.FileEnd:
+                // The receipt for one sent from here.
+                if (JsonSerializer.Deserialize(body.Span, Core.Json.Default.FileIdMessage) is { } kept && Confirmed(kept.Id) is { } whole)
+                    whole.End(TransferState.Done, null);
+                break;
+            case FrameType.FileCancel:
+                var cancel = JsonSerializer.Deserialize(body.Span, Core.Json.Default.FileIdMessage);
+                if (receiving is { } r && r.Id == cancel?.Id) StopReceiving(TransferState.Canceled, "보낸 쪽에서 멈췄습니다");
+                if (cancel is not null && (Confirmed(cancel.Id) ?? (Volatile.Read(ref sending) is { } s && s.Id == cancel.Id ? s : null)) is { } stopped)
+                    stopped.End(TransferState.Canceled, "받는 쪽에서 받지 않았습니다");
+                break;
+        }
+
+        void Keep()
+        {
+            try
+            {
+                var at = file!.Commit();
+                receiving!.Keep(at);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Fail("저장하지 못했습니다: " + e.Message);
+                return;
+            }
+            file.Dispose();
+            file = null;
+        }
+
+        void Fail(string problem)
+        {
+            var id = receiving!.Id;
+            StopReceiving(TransferState.Failed, problem);
+            _ = SendCancel(id);
+        }
+    }
+
+    Transfer? Confirmed(Guid id)
+    {
+        lock (unconfirmed) return unconfirmed.Remove(id, out var t) ? t : null;
+    }
+
+    void StopReceiving(TransferState? state, string? problem)
+    {
+        file?.Dispose();
+        file = null;
+        if (state is { } s) receiving?.End(s, problem);
+        receiving = null;
+    }
+
+    async Task SendCancel(Guid id)
+    {
+        try { await channel.SendAsync(FrameType.FileCancel, Serialize(new FileIdMessage(id), Core.Json.Default.FileIdMessage), stop.Token); }
+        catch { /* the link is gone, and with it the transfer */ }
+    }
+
     int closed;
 
     void Close()
@@ -178,6 +365,11 @@ sealed class PeerLink : IDisposable
         if (Interlocked.Exchange(ref closed, 1) != 0) return;
         stop.Cancel();
         channel.Dispose();
+        List<Transfer> lost;
+        lock (queued) { lost = [.. queued.Select(q => q.Transfer)]; queued.Clear(); }
+        if (Volatile.Read(ref sending) is { } s) lost.Add(s);
+        lock (unconfirmed) { lost.AddRange(unconfirmed.Values); unconfirmed.Clear(); }
+        foreach (var t in lost) t.End(TransferState.Failed, "연결이 끊겼습니다");
         Closed?.Invoke(this);
     }
 
