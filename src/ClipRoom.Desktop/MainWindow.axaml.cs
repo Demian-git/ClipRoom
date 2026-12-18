@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -59,6 +60,7 @@ public partial class MainWindow : Window
         ShowAddress.Click += (_, _) => { AddressPanel.IsVisible = !AddressPanel.IsVisible; if (AddressPanel.IsVisible) Address.Focus(); };
         FindAddress.Click += (_, _) => Find();
         Address.KeyDown += (_, e) => { if (e.Key == Key.Enter) Find(); };
+        AddHandler(KeyDownEvent, PasteFiles, RoutingStrategies.Tunnel);
 
         OpenInvite.Click += async (_, _) => await ShowInvite(false);
         CloseInvite.Click += (_, _) => session.EndInvite();
@@ -343,6 +345,9 @@ public partial class MainWindow : Window
     }
 
     string shownDevices = "";
+    /// <summary>Reads the files copied in Explorer; null where there is no Windows clipboard.</summary>
+    public Func<Task<List<string>>>? CopiedFiles { get; set; }
+    (RoomDevice Device, Action<bool> Lit)? pointed;
 
     void RefreshDevices()
     {
@@ -378,6 +383,10 @@ public partial class MainWindow : Window
         DragDrop.SetAllowDrop(row, true);
         // The row is tinted in place: replacing it under the pointer would lose the drag.
         void Lit(bool on) => row.Background = on ? Res<IBrush>("PrimaryTint") : Brushes.Transparent;
+        // Ctrl+V sends the copied files to the device under the pointer.
+        row.PointerEntered += (_, _) => pointed = (device, Lit);
+        row.PointerExited += (_, _) => { if (pointed?.Device.Id == device.Id) pointed = null; };
+        row.DetachedFromVisualTree += (_, _) => { if (pointed?.Device.Id == device.Id) pointed = null; };
         void Over(object? _, DragEventArgs e)
         {
             var files = e.DataTransfer.Contains(DataFormat.File);
@@ -395,6 +404,37 @@ public partial class MainWindow : Window
             var paths = (e.DataTransfer.TryGetFiles() ?? []).Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
             await Send(device, paths);
         });
+    }
+
+    async void PasteFiles(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.V || e.KeyModifiers != KeyModifiers.Control || CopiedFiles is null || !Inside.IsEffectivelyVisible) return;
+        var target = pointed;
+        // A text box keeps its own paste, unless the pointer says where the files go.
+        if (target is null && FocusManager?.GetFocusedElement() is TextBox) return;
+        e.Handled = true;
+        List<string> paths;
+        try { paths = await CopiedFiles(); }
+        catch (Exception) { paths = []; }
+        if (target is not { } at)
+        {
+            if (paths.Count > 0) ShowFilesError("보낼 기기 위에 마우스를 올린 채로 Ctrl+V를 누르세요.");
+            return;
+        }
+        if (paths.Count == 0)
+        {
+            ShowFilesError("복사한 파일이 없습니다. 탐색기에서 파일이나 폴더를 복사한 뒤 다시 누르세요.");
+            return;
+        }
+        at.Lit(true);
+        DispatcherTimer.RunOnce(() => at.Lit(false), TimeSpan.FromMilliseconds(400));
+        await Send(at.Device, paths);
+    }
+
+    void ShowFilesError(string text)
+    {
+        FilesError.Text = text;
+        FilesError.IsVisible = true;
     }
 
     async Task Send(RoomDevice device, List<string> paths)

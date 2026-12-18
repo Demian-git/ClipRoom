@@ -103,7 +103,7 @@
 
           <StackPanel Spacing="8">
             <TextBlock Classes="label" Text="파일" />
-            <TextBlock x:Name="FilesHint" Classes="small wrap" Text="파일이나 폴더를 위 목록의 기기 위로 끌어다 놓으면 그 기기로 보냅니다." />
+            <TextBlock x:Name="FilesHint" Classes="small wrap" Text="파일이나 폴더를 위 목록의 기기 위로 끌어다 놓거나, 탐색기에서 복사한 뒤 기기 위에 마우스를 올리고 Ctrl+V를 누르면 그 기기로 보냅니다." />
             <TextBlock x:Name="FilesError" Classes="error" IsVisible="False" />
             <Border x:Name="FilesCard" Classes="card" IsVisible="False"><StackPanel x:Name="Files" /></Border>
           </StackPanel>

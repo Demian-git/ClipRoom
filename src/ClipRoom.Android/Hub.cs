@@ -48,6 +48,7 @@ static class Hub
         multicast.Acquire();
 
         var name = Settings.Global.GetString(app.ContentResolver, "device_name") ?? Build.Model ?? "Android";
+        ClipContent.LookAt = Pictures.Look;
         Session = new ClipSession(System.IO.Path.Combine(app.FilesDir!.AbsolutePath, "state.json"), "android", name);
         Session.Apply += clip => main.Post(() => { if (Session.IsLatest(clip)) Put(clip.Content); });
 

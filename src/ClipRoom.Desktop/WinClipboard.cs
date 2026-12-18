@@ -14,7 +14,7 @@ namespace ClipRoom.Desktop;
 [SupportedOSPlatform("windows")]
 sealed partial class WinClipboard : IDisposable
 {
-    const uint CF_DIB = 8, CF_UNICODETEXT = 13, CF_DIBV5 = 17;
+    const uint CF_DIB = 8, CF_UNICODETEXT = 13, CF_HDROP = 15, CF_DIBV5 = 17;
     const uint WM_CLIPBOARDUPDATE = 0x031D, WM_APP = 0x8000, WM_QUIT = 0x0012;
 
     readonly Action<ClipContent> copied;
@@ -64,6 +64,42 @@ sealed partial class WinClipboard : IDisposable
     {
         work.Enqueue(() => { if (still()) Write(content); });
         PostThreadMessageW(thread, WM_APP, 0, 0);
+    }
+
+    /// <summary>The files and folders copied in Explorer, or none.</summary>
+    public Task<List<string>> Files()
+    {
+        var done = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        work.Enqueue(() =>
+        {
+            try { done.SetResult(ReadFiles()); }
+            catch (Exception e) { done.SetException(e); }
+        });
+        PostThreadMessageW(thread, WM_APP, 0, 0);
+        return done.Task;
+    }
+
+    unsafe List<string> ReadFiles()
+    {
+        List<string> paths = [];
+        if (!Open()) return paths;
+        try
+        {
+            if (!IsClipboardFormatAvailable(CF_HDROP)) return paths;
+            var drop = GetClipboardData(CF_HDROP);
+            if (drop == 0) return paths;
+            var count = DragQueryFileW(drop, uint.MaxValue, null, 0);
+            for (uint i = 0; i < count; i++)
+            {
+                var length = DragQueryFileW(drop, i, null, 0);
+                if (length == 0) continue;
+                var name = new char[length + 1];
+                fixed (char* at = name)
+                    if (DragQueryFileW(drop, i, at, length + 1) == length) paths.Add(new string(name, 0, (int)length));
+            }
+            return paths;
+        }
+        finally { CloseClipboard(); }
     }
 
     void OnUpdate()
@@ -237,6 +273,7 @@ sealed partial class WinClipboard : IDisposable
     [LibraryImport("user32")] private static partial nint GetClipboardData(uint format);
     [LibraryImport("user32")] private static partial nint SetClipboardData(uint format, nint handle);
     [LibraryImport("kernel32")] private static partial uint GetCurrentThreadId();
+    [LibraryImport("shell32")] private static unsafe partial uint DragQueryFileW(nint drop, uint index, char* file, uint length);
     [LibraryImport("kernel32")] private static partial nint GlobalAlloc(uint flags, nuint size);
     [LibraryImport("kernel32")] private static partial nint GlobalFree(nint handle);
     [LibraryImport("kernel32")] private static partial nint GlobalLock(nint handle);

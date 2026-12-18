@@ -24,6 +24,7 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            ClipContent.LookAt = PictureLook.Of;
             var folder = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create), "ClipRoom");
             session = new ClipSession(System.IO.Path.Combine(folder, "state.json"), OperatingSystem.IsWindows() ? "windows" : "desktop", Environment.MachineName,
                 // Windows often takes a home Wi-Fi for public and then drops what others send first.
@@ -33,7 +34,11 @@ public partial class App : Application
             session.Node.TransfersChanged += RefreshSoon;
             if (OperatingSystem.IsWindows())
             {
-                try { clipboard = new WinClipboard(content => session.Copied(content)); }
+                try
+                {
+                    clipboard = new WinClipboard(content => session.Copied(content));
+                    window.CopiedFiles = clipboard.Files;
+                }
                 catch (System.ComponentModel.Win32Exception) { window.ClipboardFailed = true; }
             }
             session.Apply += clip => { if (OperatingSystem.IsWindows()) clipboard?.Set(clip.Content, () => session.IsLatest(clip)); };

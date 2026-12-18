@@ -55,6 +55,21 @@ static class Pictures
         return output.Length is > 0 and <= ClipContent.MaxBytes ? ClipContent.FromImage(output.ToArray()) : null;
     }
 
+    /// <summary>What a picture looks like, so one saved anew by another app is not sent again.</summary>
+    public static ImageLook? Look(byte[] data)
+    {
+        try
+        {
+            int width = 0, height = 0;
+            using var bitmap = ImageDecoder.DecodeBitmap(ImageDecoder.CreateSource(Java.Nio.ByteBuffer.Wrap(data)!), new Fit(256, (w, h) => (width, height) = (w, h)));
+            if (bitmap is null) return null;
+            var pixels = new int[bitmap.Width * bitmap.Height];
+            bitmap.GetPixels(pixels, 0, bitmap.Width, 0, 0, bitmap.Width, bitmap.Height);
+            return ImageLook.FromPixels(width, height, pixels, bitmap.Width);
+        }
+        catch (Java.Lang.Exception) { return null; }
+    }
+
     /// <summary>A small square for lists.</summary>
     public static Bitmap? Thumbnail(byte[] data, int side)
     {
@@ -62,11 +77,12 @@ static class Pictures
         catch (Java.Lang.Exception) { return null; }
     }
 
-    sealed class Fit(int side) : Java.Lang.Object, ImageDecoder.IOnHeaderDecodedListener
+    sealed class Fit(int side, Action<int, int>? size = null) : Java.Lang.Object, ImageDecoder.IOnHeaderDecodedListener
     {
         public void OnHeaderDecoded(ImageDecoder decoder, ImageDecoder.ImageInfo info, ImageDecoder.Source source)
         {
             decoder.Allocator = ImageDecoderAllocator.Software;
+            size?.Invoke(info.Size.Width, info.Size.Height);
             var longest = Math.Max(info.Size.Width, info.Size.Height);
             if (longest <= side) return;
             decoder.SetTargetSize(Math.Max(1, info.Size.Width * side / longest), Math.Max(1, info.Size.Height * side / longest));

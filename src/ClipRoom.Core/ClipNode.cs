@@ -433,6 +433,7 @@ public sealed class ClipNode : IDisposable
     public bool Publish(ClipContent content, DateTimeOffset? copiedAt = null)
     {
         if (content.Data.Length is 0 or > ClipContent.MaxBytes) return false;
+        content.Warm();
         Clip clip;
         PeerLink[] to;
         lock (gate)
@@ -455,10 +456,13 @@ public sealed class ClipNode : IDisposable
 
     void OnClip(PeerLink link, Clip clip)
     {
+        clip.Content.Warm();
         lock (gate)
         {
             if (!IsCurrent(link)) return;
             if (current is not null && clip.Stamp.CompareTo(current.Stamp) <= 0) return;
+            // A device of an older version sends back a picture its clipboard saved anew: nothing new.
+            if (current is not null && clip.Content.Kind == ClipKind.Image && current.Content.SameAs(clip.Content)) return;
             Remember(clip);
         }
         ClipReceived?.Invoke(clip);
