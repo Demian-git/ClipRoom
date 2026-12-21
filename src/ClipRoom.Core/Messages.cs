@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -17,7 +18,8 @@ static class FrameType
 /// <param name="Signature">By the key of the device, over this very connection: see <see cref="PeerLink"/>.</param>
 /// <param name="Files">It takes files (0.3 and later).</param>
 /// <param name="Udp">Where it listens for announcements; 0 from versions that do not say, which all use the usual port.</param>
-sealed record HelloMessage(Guid Device, Guid Session, string Name, string Platform, byte[] PublicKey, byte[]? Signature = null, bool Files = false, int Udp = 0);
+/// <param name="Tcp">The same for connections.</param>
+sealed record HelloMessage(Guid Device, Guid Session, string Name, string Platform, byte[] PublicKey, byte[]? Signature = null, bool Files = false, int Udp = 0, int Tcp = 0);
 
 /// <summary>Files follow, each as FileStart and FileData frames, then FileEnd.</summary>
 sealed record FileBeginMessage(Guid Id, string Name, int Count, long Size);
@@ -26,7 +28,15 @@ sealed record FileIdMessage(Guid Id);
 
 /// <summary>The other devices the sender is connected to, and where: they may not hear each other. Replaces the list before.</summary>
 sealed record PeersMessage(PeerAddress[] Peers);
-sealed record PeerAddress(Guid Device, string Ip, int Udp);
+sealed record PeerAddress(Guid Device, string Ip, int Udp, int Tcp = 0);
+
+/// <summary>Where a device takes announcements and connections.</summary>
+sealed record Place(IPAddress Ip, int Udp, int Tcp)
+{
+    /// <summary>With the usual ports where none are given.</summary>
+    public static Place Of(IPAddress ip, int udp, int tcp) =>
+        new(ip, udp is > 0 and <= 65535 ? udp : NodeOptions.DefaultUdpPort, tcp is > 0 and <= 65535 ? tcp : NodeOptions.DefaultTcpPort);
+}
 
 /// <summary>Who is asking to come in, for the person who decides.</summary>
 sealed record KnockMessage(Guid Device, string Name, string Platform);

@@ -14,7 +14,8 @@ public sealed record NodeOptions
     public byte[]? PublicKey { get; init; }
     public const int DefaultUdpPort = 47810;
     public int UdpPort { get; init; } = DefaultUdpPort;
-    public int TcpPort { get; init; } = 47811;
+    public const int DefaultTcpPort = 47811;
+    public int TcpPort { get; init; } = DefaultTcpPort;
     public bool Broadcast { get; init; } = true;
     public IPAddress Bind { get; init; } = IPAddress.Any;
     public TimeSpan BeaconEvery { get; init; } = TimeSpan.FromSeconds(4);
@@ -24,6 +25,8 @@ public sealed record NodeOptions
     /// still lets the answers in, and some Wi-Fi drops broadcasts between devices.
     /// </summary>
     public bool Sweep { get; init; }
+    /// <summary>For tests: a network that loses the packets from there.</summary>
+    internal Func<IPEndPoint, bool>? Loses { get; init; }
 }
 
 /// <summary>A room that is inviting right now. Rooms that are not stay invisible.</summary>
@@ -71,6 +74,15 @@ public sealed class ClipNode : IDisposable
         public int Connections;
     }
 
+    /// <summary>Connecting without having heard the other side: less and less often while it does not answer.</summary>
+    sealed class DirectDial
+    {
+        public const int FirstPause = 5000, LongestPause = 60_000;
+        public bool Busy;
+        public long Next;
+        public int Pause = FirstPause;
+    }
+
     readonly NodeOptions options;
     readonly Guid session = Guid.NewGuid();
     readonly Lock gate = new();
@@ -82,7 +94,8 @@ public sealed class ClipNode : IDisposable
     readonly Dictionary<Guid, Seen> invites = [];
     readonly Dictionary<Guid, PeerLink> links = [];
     /// <summary>Where each device was when it was last connected.</summary>
-    readonly Dictionary<Guid, IPEndPoint> lastAt = [];
+    readonly Dictionary<Guid, Place> lastAt = [];
+    readonly Dictionary<(Guid Device, Place At), DirectDial> direct = [];
     readonly Dictionary<Guid, Asking> guests = [];
     readonly HashSet<Guid> dialing = [];
     readonly byte[] secret, publicKey;
@@ -497,7 +510,7 @@ public sealed class ClipNode : IDisposable
     {
         List<Packet> packets = [];
         IPEndPoint? extra;
-        IPEndPoint[] missing;
+        (Guid Device, Place At)[] missing;
         TimeSpan? sweepEvery;
         lock (gate)
         {
@@ -513,7 +526,7 @@ public sealed class ClipNode : IDisposable
             discovery.Broadcast(packet);
             if (extra is not null) discovery.SendTo(packet, extra);
         }
-        foreach (var to in missing) discovery.SendTo(packets[0], to);
+        Reach(missing, packets[0]);
         var now = Environment.TickCount64;
         if (sweepEvery is { } every && now - Volatile.Read(ref sweptAt) >= every.TotalMilliseconds && Interlocked.Exchange(ref sweeping, 1) == 0)
         {
@@ -530,38 +543,88 @@ public sealed class ClipNode : IDisposable
     /// Where members that are not connected should be: where they were last, and where the connected ones say they are.
     /// Two phones on a Wi-Fi that drops broadcasts find each other only this way. Call it locked.
     /// </summary>
-    IPEndPoint[] Missing()
+    (Guid Device, Place At)[] Missing()
     {
         if (membership is null) return [];
         var last = lastAt.Where(m => membership.Find(m.Key) is not null);
         return [.. last.Concat(links.Values.SelectMany(l => l.Told))
-            .Where(m => m.Key != options.DeviceId && !links.ContainsKey(m.Key)).Select(m => m.Value).Distinct()];
+            .Where(m => m.Key != options.DeviceId && !links.ContainsKey(m.Key)).Select(m => (m.Key, m.Value)).Distinct()];
+    }
+
+    /// <summary>
+    /// Announces to them, whose answer makes both sides connect, and also connects straight away: some Wi-Fi
+    /// passes connections between two of its devices, but not these packets.
+    /// </summary>
+    void Reach((Guid Device, Place At)[] missing, Packet here)
+    {
+        foreach (var at in missing.Select(m => m.At).Distinct()) discovery.SendTo(here, new IPEndPoint(at.Ip, at.Udp));
+        List<((Guid Device, Place At) To, DirectDial Dial)> due = [];
+        Room target;
+        CancellationToken ct;
+        lock (gate)
+        {
+            foreach (var gone in direct.Keys.Except(missing).ToArray()) direct.Remove(gone);
+            if (room is null) return;
+            (target, ct) = (room, roomStop.Token);
+            foreach (var to in missing)
+            {
+                if (!direct.TryGetValue(to, out var dial)) direct[to] = dial = new DirectDial();
+                if (dial.Busy || Environment.TickCount64 < dial.Next) continue;
+                dial.Busy = true;
+                due.Add((to, dial));
+            }
+        }
+        foreach (var (to, dial) in due) _ = Task.Run(() => DialDirect(to.Device, to.At, dial, target, ct));
+    }
+
+    async Task DialDirect(Guid device, Place at, DirectDial dial, Room target, CancellationToken ct)
+    {
+        try
+        {
+            // The packets go first, and then the smaller id, so that normally only one connection is made.
+            await Task.Delay(options.DeviceId.CompareTo(device) > 0 ? 2300 : 1500, ct);
+            lock (gate) if (links.ContainsKey(device)) return;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            // Long enough for a few tries of the system, as a sleeping phone may miss the first.
+            limit.CancelAfter(10_000);
+            await Connect(await ConnectTo(new IPEndPoint(at.Ip, at.Tcp), limit.Token), [target], dialed: true, ct);
+        }
+        catch { /* tried again after a pause */ }
+        finally
+        {
+            lock (gate)
+            {
+                dial.Busy = false;
+                dial.Next = Environment.TickCount64 + dial.Pause;
+                dial.Pause = Math.Min(dial.Pause * 2, DirectDial.LongestPause);
+            }
+        }
     }
 
     /// <summary>Tells every connected device where the others are. Call it locked, so that the last list is the newest.</summary>
     void TellPeers()
     {
         foreach (var link in links.Values)
-            link.Tell(new PeersMessage([.. links.Values.Where(l => l != link).Select(l => new PeerAddress(l.Peer.Device, l.Address.Address.ToString(), l.Address.Port))]));
+            link.Tell(new PeersMessage([.. links.Values.Where(l => l != link).Select(l => new PeerAddress(l.Peer.Device, l.Place.Ip.ToString(), l.Place.Udp, l.Place.Tcp))]));
     }
 
     void OnPeersTold(PeerLink link, PeersMessage told)
     {
         Packet here;
-        IPEndPoint[] missing;
+        (Guid Device, Place At)[] missing;
         lock (gate)
         {
             if (!IsCurrent(link)) return;
-            var list = new Dictionary<Guid, IPEndPoint>();
+            var list = new Dictionary<Guid, Place>();
             foreach (var p in told.Peers.Take(Core.Membership.MaxKnown))
-                if (p is { Udp: > 0 and <= 65535 } && IPAddress.TryParse(p.Ip, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
-                    list[p.Device] = new IPEndPoint(ip, p.Udp);
+                if (p is not null && IPAddress.TryParse(p.Ip, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
+                    list[p.Device] = Place.Of(ip, p.Udp, p.Tcp);
             link.Told = list;
             missing = Missing();
             here = Here(room!);
         }
-        // Now, and from here on with every announcement. The answer makes both sides connect.
-        foreach (var to in missing) discovery.SendTo(here, to);
+        // Now, and from here on with every announcement.
+        Reach(missing, here);
     }
 
     long sweptAt = long.MinValue / 2;
@@ -604,6 +667,7 @@ public sealed class ClipNode : IDisposable
         Volatile.Write(ref hurryUntil, Environment.TickCount64 + 3000);
         Volatile.Write(ref eagerUntil, Environment.TickCount64 + EagerTime);
         Volatile.Write(ref sweptAt, long.MinValue / 2);
+        lock (gate) foreach (var dial in direct.Values) (dial.Next, dial.Pause) = (0, DirectDial.FirstPause);
         lock (hurry) if (hurry.CurrentCount == 0) hurry.Release();
     }
 
@@ -641,6 +705,7 @@ public sealed class ClipNode : IDisposable
 
     void OnPacket(Packet packet, IPEndPoint from)
     {
+        if (options.Loses?.Invoke(from) == true) return;
         var changed = false;
         Packet? reply = null;
         MemberBeacon? member = null;
@@ -837,7 +902,7 @@ public sealed class ClipNode : IDisposable
 
     // ---- Connections ----
 
-    HelloMessage Me() => new(options.DeviceId, session, name, options.Platform, publicKey, Files: true, Udp: UdpPort);
+    HelloMessage Me() => new(options.DeviceId, session, name, options.Platform, publicKey, Files: true, Udp: UdpPort, Tcp: tcpPort);
 
     /// <summary>
     /// Both sides may dial, since either may be behind a firewall. The smaller id goes first and the
@@ -958,7 +1023,7 @@ public sealed class ClipNode : IDisposable
             news = met != membership;
             membership = met;
             links[link.Peer.Device] = link;
-            lastAt[link.Peer.Device] = link.Address;
+            lastAt[link.Peer.Device] = link.Place;
             link.ClipArrived += OnClip;
             link.Closed += OnClosed;
             link.Moved += OnMoved;

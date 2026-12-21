@@ -22,10 +22,9 @@ sealed class PeerLink : IDisposable
     /// <summary>The room whose key opened this connection.</summary>
     public Room Room { get; }
     public bool Dialed { get; }
-    /// <summary>Where the other side takes announcements.</summary>
-    public IPEndPoint Address { get; }
+    public Place Place { get; }
     /// <summary>The devices the other side says it is connected to. Guarded by the lock of the node.</summary>
-    public IReadOnlyDictionary<Guid, IPEndPoint> Told { get; set; } = new Dictionary<Guid, IPEndPoint>();
+    public IReadOnlyDictionary<Guid, Place> Told { get; set; } = new Dictionary<Guid, Place>();
     public long OpenedAt { get; } = Environment.TickCount64;
 
     public event Action<PeerLink, Clip>? ClipArrived;
@@ -44,7 +43,7 @@ sealed class PeerLink : IDisposable
 
     PeerLink(SecureChannel channel, Room room, HelloMessage peer, bool dialed, IPAddress ip)
     {
-        Address = new IPEndPoint(ip, peer.Udp is > 0 and <= 65535 ? peer.Udp : NodeOptions.DefaultUdpPort);
+        Place = Place.Of(ip, peer.Udp, peer.Tcp);
         Room = room;
         this.channel = channel;
         Peer = peer;

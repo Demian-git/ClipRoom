@@ -24,7 +24,7 @@ public sealed class NodeTests : IDisposable
         public bool? Says = true;
         public bool Evicted;
 
-        public Device(string name, Guid? id = null, (byte[], byte[])? keys = null)
+        public Device(string name, Guid? id = null, (byte[], byte[])? keys = null, Func<IPEndPoint, bool>? loses = null)
         {
             Id = id ?? Guid.NewGuid();
             Keys = keys ?? Primitives.NewIdentity();
@@ -32,7 +32,7 @@ public sealed class NodeTests : IDisposable
             {
                 DeviceId = Id, DeviceName = name, Platform = "test", UdpPort = 0, TcpPort = 0,
                 Broadcast = false, Bind = IPAddress.Loopback, BeaconEvery = TimeSpan.FromMilliseconds(200),
-                Secret = Keys.Secret, PublicKey = Keys.Public,
+                Secret = Keys.Secret, PublicKey = Keys.Public, Loses = loses,
             });
             Node.ClipReceived += Got.Enqueue;
             Node.GuestArrived += g => { Asked.Enqueue(g); if (Says is { } answer) Node.Answer(g.Id, answer); };
@@ -44,9 +44,9 @@ public sealed class NodeTests : IDisposable
         public void Dispose() => Node.Dispose();
     }
 
-    Device Add(string name, Device? knows = null, Guid? id = null, (byte[], byte[])? keys = null)
+    Device Add(string name, Device? knows = null, Guid? id = null, (byte[], byte[])? keys = null, Func<IPEndPoint, bool>? loses = null)
     {
-        var d = new Device(name, id, keys);
+        var d = new Device(name, id, keys, loses);
         if (knows is not null) d.Node.SetAddress(knows.Address);
         devices.Add(d);
         return d;
@@ -101,6 +101,29 @@ public sealed class NodeTests : IDisposable
         phone.Node.Reconnect();
         Assert.False(Sees(phone, tablet));
         await Until(() => Sees(phone, tablet) && Sees(tablet, phone), "together again");
+    }
+
+    [Fact]
+    public async Task Two_whose_packets_get_lost_still_connect_through_a_third()
+    {
+        // This Wi-Fi passes connections between the phone and the tablet, but no packets.
+        var pc = Add("pc");
+        pc.Node.Enter(Room.Create("r"));
+        var port = pc.Node.UdpPort;
+        var phone = Add("phone", pc, loses: from => from.Port != port);
+        await Join(phone, pc);
+        var tablet = Add("tablet", pc, loses: from => from.Port != port);
+        await Join(tablet, pc);
+        await Until(() => Sees(phone, tablet) && Sees(tablet, phone), "connected without a packet");
+        // One connection, and it stays.
+        await Task.Delay(3000);
+        Assert.True(Sees(phone, tablet) && Sees(tablet, phone));
+        phone.Node.Publish(ClipContent.FromText("hi"));
+        await Until(() => tablet.Got.Count == 1 && pc.Got.Count == 1, "the clip arrives");
+
+        phone.Node.Reconnect();
+        Assert.False(Sees(phone, tablet));
+        await Until(() => Sees(phone, tablet) && Sees(tablet, phone), "together again", 20);
     }
 
     [Fact]
