@@ -44,10 +44,13 @@ public sealed class ClipContent
         return line[..cut] + "…";
     }
 
+    /// <summary>The same bytes.</summary>
+    public bool Equal(ClipContent other) => Kind == other.Kind && Hash.AsSpan().SequenceEqual(other.Hash);
+
     public bool SameAs(ClipContent other)
     {
         if (Kind != other.Kind) return false;
-        if (Hash.AsSpan().SequenceEqual(other.Hash)) return true;
+        if (Equal(other)) return true;
         // Clipboards save pictures anew (Windows' clipboard history, phone links, the clipboard itself),
         // so the same picture comes back with other bytes: what it looks like decides.
         return Kind == ClipKind.Image && Look() is { } mine && other.Look() is { } theirs && mine.Like(theirs);

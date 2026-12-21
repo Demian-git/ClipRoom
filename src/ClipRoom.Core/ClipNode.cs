@@ -430,7 +430,8 @@ public sealed class ClipNode : IDisposable
 
     /// <summary>Something was copied here. False when there is nothing to share.</summary>
     /// <param name="copiedAt">When it was copied, if that is only noticed later: it then yields to anything newer in the room.</param>
-    public bool Publish(ClipContent content, DateTimeOffset? copiedAt = null)
+    /// <param name="taken">A picture that was just taken: it is new, however much it looks like the one before (two pages of a document do).</param>
+    public bool Publish(ClipContent content, DateTimeOffset? copiedAt = null, bool taken = false)
     {
         if (content.Data.Length is 0 or > ClipContent.MaxBytes) return false;
         content.Warm();
@@ -440,7 +441,7 @@ public sealed class ClipNode : IDisposable
         {
             if (room is null) return false;
             // The same thing again, or the echo of a clip that was just put on this clipboard.
-            if (current is not null && current.Content.SameAs(content)) return false;
+            if (current is not null && (taken ? current.Content.Equal(content) : current.Content.SameAs(content))) return false;
             var now = DateTimeOffset.Now;
             var last = current?.Stamp.Time ?? 0;
             if (copiedAt is { } at && at.ToUnixTimeMilliseconds() <= last) return false;
@@ -449,7 +450,7 @@ public sealed class ClipNode : IDisposable
             Remember(clip);
             to = [.. links.Values];
         }
-        foreach (var link in to) link.Send(clip);
+        foreach (var link in to) link.Send(clip, keep: taken);
         Changed?.Invoke();
         return true;
     }
@@ -462,17 +463,21 @@ public sealed class ClipNode : IDisposable
             if (!IsCurrent(link)) return;
             if (current is not null && clip.Stamp.CompareTo(current.Stamp) <= 0) return;
             // A device of an older version sends back a picture its clipboard saved anew: nothing new.
-            if (current is not null && clip.Content.Kind == ClipKind.Image && current.Content.SameAs(clip.Content)) return;
+            // Two that look alike from one device are two pictures: that device has looked already.
+            if (current is not null && clip.Content.Kind == ClipKind.Image && Repeats(clip, current)) return;
             Remember(clip);
         }
         ClipReceived?.Invoke(clip);
         Changed?.Invoke();
     }
 
+    static bool Repeats(Clip clip, Clip before) =>
+        clip.Stamp.Origin == before.Stamp.Origin ? clip.Content.Equal(before.Content) : clip.Content.SameAs(before.Content);
+
     void Remember(Clip clip)
     {
         current = clip;
-        history.RemoveAll(c => c.Content.SameAs(clip.Content));
+        history.RemoveAll(c => Repeats(clip, c));
         history.Insert(0, clip);
         if (history.Count > HistorySize) history.RemoveAt(HistorySize);
     }

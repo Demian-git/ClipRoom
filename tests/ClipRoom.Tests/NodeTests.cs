@@ -120,6 +120,39 @@ public sealed class NodeTests : IDisposable
     }
 
     [Fact]
+    public async Task Photos_that_look_alike_all_arrive()
+    {
+        ClipContent.LookAt = ClipRoom.Desktop.PictureLook.Of;
+        // Pages of a document: the same picture to the eye of ImageLook.
+        using var page = new SkiaSharp.SKBitmap(640, 480);
+        page.Erase(SkiaSharp.SKColors.White);
+        ClipContent Photo(int quality) { using var data = page.Encode(SkiaSharp.SKEncodedImageFormat.Jpeg, quality); return ClipContent.FromImage(data.ToArray()); }
+        var photos = new[] { Photo(95), Photo(60), Photo(20) };
+        Assert.True(photos[0].SameAs(photos[1]) && !photos[0].Equal(photos[1]) && !photos[1].Equal(photos[2]));
+
+        var a = Add("phone");
+        a.Node.Enter(Room.Create("r"));
+        var b = Add("pc", a);
+        await Join(b, a);
+        foreach (var photo in photos) Assert.True(a.Node.Publish(photo, taken: true));
+        await Until(() => b.Got.Count == 3, "all three");
+        Assert.Equal(photos.Select(p => Convert.ToHexString(p.Hash)), b.Got.Select(c => Convert.ToHexString(c.Content.Hash)));
+        Assert.Equal((3, 3), (a.Node.History.Count, b.Node.History.Count));
+        // Something copied right after them does not push them aside.
+        var more = Enumerable.Range(1, 8).Select(i => { var big = new byte[600_000]; Random.Shared.NextBytes(big); return ClipContent.FromImage(big); }).ToArray();
+        foreach (var photo in more) Assert.True(a.Node.Publish(photo, taken: true));
+        a.Node.Publish(ClipContent.FromText("끝"));
+        await Until(() => b.Got.Count == 12, "the big ones and the text");
+        Assert.Equal(more.Select(p => Convert.ToHexString(p.Hash)), b.Got.Skip(3).Take(8).Select(c => Convert.ToHexString(c.Content.Hash)));
+        Assert.Equal("끝", b.Got.Last().Content.Text);
+        Assert.True(a.Node.Publish(photos[2], taken: true));
+        // The same photo twice, and one that a clipboard saved anew, are still nothing new.
+        Assert.False(a.Node.Publish(photos[2], taken: true));
+        await Until(() => b.Got.Count == 13, "the last one");
+        Assert.False(b.Node.Publish(Photo(80)));
+    }
+
+    [Fact]
     public async Task Text_and_image_reach_the_other_device_both_ways()
     {
         var a = Add("A");

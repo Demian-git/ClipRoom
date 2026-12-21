@@ -165,7 +165,7 @@ public sealed class ClipSession : IDisposable
     }
 
     /// <summary>Something was copied on this device.</summary>
-    public bool Copied(ClipContent content, DateTimeOffset? at = null) => !Paused && Node.Publish(content, at);
+    public bool Copied(ClipContent content, DateTimeOffset? at = null, bool taken = false) => !Paused && Node.Publish(content, at, taken);
 
     public void Dispose() => Node.Dispose();
 }

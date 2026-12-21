@@ -169,9 +169,9 @@ static class Hub
     }
 
     /// <summary>Content that did not come from the clipboard: a photo, or something shared from another app.</summary>
-    public static void Send(ClipContent content)
+    public static void Send(ClipContent content, bool taken = false)
     {
-        var sent = Session.Copied(content);
+        var sent = Session.Copied(content, taken: taken);
         // The room shares one clipboard, and this phone is part of it.
         main.Post(() => Put(content));
         Say(SentMessage(sent));

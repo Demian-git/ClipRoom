@@ -12,7 +12,9 @@ sealed class PeerLink : IDisposable
     readonly SecureChannel channel;
     readonly CancellationTokenSource stop = new();
     readonly SemaphoreSlim wake = new(0, 1);
-    Clip? outgoing;
+    /// <summary>What is still to be sent, oldest first; also the lock for it.</summary>
+    readonly List<(Clip Clip, bool Keep)> outgoing = [];
+    const int MostKept = 30;
     long lastHeard = Environment.TickCount64;
 
     public HelloMessage Peer { get; }
@@ -79,9 +81,15 @@ sealed class PeerLink : IDisposable
     }
 
     /// <summary>Only the newest clip matters: a new one replaces whatever is still being sent.</summary>
-    public void Send(Clip clip)
+    /// <param name="keep">Not this one: photos taken one after another all arrive, in their order.</param>
+    public void Send(Clip clip, bool keep = false)
     {
-        Volatile.Write(ref outgoing, clip);
+        lock (outgoing)
+        {
+            outgoing.RemoveAll(o => !o.Keep);
+            if (outgoing.Count >= MostKept) outgoing.RemoveAt(0);
+            outgoing.Add((clip, keep));
+        }
         lock (wake) if (wake.CurrentCount == 0) wake.Release();
     }
 
@@ -111,17 +119,30 @@ sealed class PeerLink : IDisposable
         while (true)
         {
             await wake.WaitAsync(ct);
-            while (Interlocked.Exchange(ref outgoing, null) is { } clip)
+            while (Next() is var (clip, keep))
             {
                 var data = clip.Content.Data;
                 var start = new ClipStartMessage(clip.Stamp.Time, clip.Stamp.Origin, clip.OriginName, clip.Content.Kind, data.Length);
                 await channel.SendAsync(FrameType.ClipStart, JsonSerializer.SerializeToUtf8Bytes(start, Json.Default.ClipStartMessage), ct);
                 const int chunk = SecureChannel.MaxPlain - 1;
-                for (var at = 0; at < data.Length && Volatile.Read(ref outgoing) is null; at += chunk)
+                for (var at = 0; at < data.Length && (keep || !More()); at += chunk)
                     await channel.SendAsync(FrameType.ClipData, data.AsMemory(at, Math.Min(chunk, data.Length - at)), ct);
             }
         }
     }
+
+    (Clip Clip, bool Keep)? Next()
+    {
+        lock (outgoing)
+        {
+            if (outgoing.Count == 0) return null;
+            var next = outgoing[0];
+            outgoing.RemoveAt(0);
+            return next;
+        }
+    }
+
+    bool More() { lock (outgoing) return outgoing.Count > 0; }
 
     async Task ReceiveLoop(CancellationToken ct)
     {

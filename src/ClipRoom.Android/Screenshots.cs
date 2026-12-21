@@ -1,6 +1,7 @@
 using Android.Content;
 using Android.Content.PM;
 using Android.Database;
+using Android.Hardware.Camera2;
 using Android.OS;
 using Android.Provider;
 using ClipRoom.Core;
@@ -11,13 +12,14 @@ namespace ClipRoom.Droid;
 /// <summary>
 /// Sends each screenshot the moment it is saved, while the phone is in a room and the user turned it on.
 /// Android tells about new pictures in the media store; the screenshot folder says which are screenshots.
-/// The same watch catches the one photo that “사진 찍어 보내기” waits for, so nothing has to be confirmed in the camera.
+/// The same watch catches the photos after “사진 찍어 보내기”, so nothing has to be confirmed in the camera.
 /// </summary>
 static class Screenshots
 {
     static readonly Handler main = new(Looper.MainLooper!);
     static readonly object gate = new();
     static Watcher? watcher;
+    static readonly HashSet<long> sent = [];
 
     public static string Needed => OperatingSystem.IsAndroidVersionAtLeast(33)
         ? Android.Manifest.Permission.ReadMediaImages : Android.Manifest.Permission.ReadExternalStorage;
@@ -27,26 +29,67 @@ static class Screenshots
 
     public static bool Wanted => Hub.Session.SendScreenshots;
 
-    /// <summary>The next photo is waited for no longer than this: later ones are the user's own business.</summary>
-    static readonly TimeSpan PhotoWait = TimeSpan.FromMinutes(2);
-    /// <summary>Since when a photo is waited for, as the media store counts; 0 when none is.</summary>
-    static long photoSince;
-    static DateTimeOffset photoUntil;
-    static bool PhotoAwaited => Interlocked.Read(ref photoSince) != 0 && DateTimeOffset.UtcNow < photoUntil;
+    // ---- “사진 찍어 보내기”: every photo is sent while the camera is open ----
 
-    /// <summary>Sends the next photo the camera saves, and only that one.</summary>
-    public static void AwaitPhoto(Context context)
+    /// <summary>How long the camera may take to open, and how long after it closed a photo still counts: it is saved a
+    /// moment later, and looking at a photo or changing the lens closes the camera for a while.</summary>
+    const long Opening = 60_000, Closing = 30_000;
+    /// <summary>Photos from then on are sent, in seconds as the media store counts.</summary>
+    static long photosSince;
+    /// <summary>Until when, on the clock of the phone's uptime.</summary>
+    static long photosUntil;
+    static Lens? lens;
+    static bool Photos => SystemClock.ElapsedRealtime() < Interlocked.Read(ref photosUntil);
+
+    /// <summary>Call this from the main thread, right before the camera is opened.</summary>
+    public static void FollowCamera(Context context)
     {
-        photoUntil = DateTimeOffset.UtcNow + PhotoWait;
-        Interlocked.Exchange(ref photoSince, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        Interlocked.Exchange(ref photosSince, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        PhotosFor(context, Opening);
+        if (lens is not null) return;
+        lens = new Lens(context);
+        ((CameraManager)context.GetSystemService(Context.CameraService)!).RegisterAvailabilityCallback(lens, main);
+    }
+
+    static void PhotosFor(Context context, long time)
+    {
+        Interlocked.Exchange(ref photosUntil, time == long.MaxValue ? time : SystemClock.ElapsedRealtime() + time);
         Update(context);
-        main.PostDelayed(() => Update(context), (long)PhotoWait.TotalMilliseconds + 1000);
+        if (time == long.MaxValue) return;
+        main.PostDelayed(() =>
+        {
+            if (Photos) return;
+            if (lens is { } done)
+            {
+                lens = null;
+                ((CameraManager)context.GetSystemService(Context.CameraService)!).UnregisterAvailabilityCallback(done);
+            }
+            Update(context);
+        }, time + 500);
+    }
+
+    /// <summary>Tells when any app opens and closes a camera. That needs no permission.</summary>
+    sealed class Lens(Context app) : CameraManager.AvailabilityCallback
+    {
+        readonly HashSet<string> open = [];
+
+        public override void OnCameraUnavailable(string cameraId)
+        {
+            open.Add(cameraId);
+            PhotosFor(app, long.MaxValue);
+        }
+
+        public override void OnCameraAvailable(string cameraId)
+        {
+            // Also called at the start, for each camera that nobody uses.
+            if (open.Remove(cameraId) && open.Count == 0) PhotosFor(app, Closing);
+        }
     }
 
     /// <summary>Watches when wanted, allowed and in a room; stops otherwise. Safe to call often.</summary>
     public static void Update(Context context)
     {
-        var on = Hub.InRoom && (Wanted || PhotoAwaited) && Allowed(context) && ClipService.IsRunning;
+        var on = Hub.InRoom && (Wanted || Photos) && Allowed(context) && ClipService.IsRunning;
         lock (gate)
         {
             if (on == watcher is not null) return;
@@ -68,7 +111,6 @@ static class Screenshots
     {
         /// <summary>Seconds since 1970, as the media store counts: only what is newer than turning on.</summary>
         readonly long since = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 2;
-        readonly HashSet<long> sent = [];
         bool looking, again;
 
         // A screenshot causes several changes (added, then finished): they are looked at once, a moment later.
@@ -91,14 +133,12 @@ static class Screenshots
                     lock (sent) sent.Add(id);
                     if (photo)
                     {
-                        Interlocked.Exchange(ref photoSince, 0);
-                        Hub.Send(picture);
-                        main.Post(() => Update(app));
+                        Hub.Send(picture, taken: true);
                         continue;
                     }
                     // The room shares one clipboard, and this phone is part of it: here first, as sending takes a moment longer.
                     main.Post(() => Hub.Put(picture));
-                    if (Hub.Session.Copied(picture)) Hub.Say(Hub.Session.Node.Members.Count is var n and > 0 ? $"스크린샷을 기기 {n}대로 보냈습니다" : "다른 기기가 연결되면 스크린샷을 보냅니다");
+                    if (Hub.Session.Copied(picture, taken: true)) Hub.Say(Hub.Session.Node.Members.Count is var n and > 0 ? $"스크린샷을 기기 {n}대로 보냈습니다" : "다른 기기가 연결되면 스크린샷을 보냅니다");
                 }
             }
             catch (Exception e) when (e is Java.Lang.Exception or IOException) { /* the next screenshot tries again */ }
@@ -117,10 +157,10 @@ static class Screenshots
             string[] columns = [IBaseColumns.Id, MediaStore.IMediaColumns.RelativePath, MediaStore.IMediaColumns.DisplayName, MediaStore.IMediaColumns.DateAdded];
             var where = $"{MediaStore.IMediaColumns.DateAdded} >= ? AND {MediaStore.IMediaColumns.IsPending} = 0";
             List<(long Id, bool Photo)> found = [];
-            var photos = PhotoAwaited ? Interlocked.Read(ref photoSince) : long.MaxValue;
-            using var rows = app.ContentResolver!.Query(MediaStore.Images.Media.ExternalContentUri!, columns, where, [Math.Min(since, photos).ToString()], $"{MediaStore.IMediaColumns.DateAdded} DESC");
+            var photos = Photos ? Interlocked.Read(ref photosSince) : long.MaxValue;
+            using var rows = app.ContentResolver!.Query(MediaStore.Images.Media.ExternalContentUri!, columns, where, [Math.Min(since, photos).ToString()], $"{MediaStore.IMediaColumns.DateAdded} DESC, {IBaseColumns.Id} DESC");
             if (rows is null) return found;
-            while (rows.MoveToNext() && found.Count < 5)
+            while (rows.MoveToNext() && found.Count < 30)
             {
                 var id = rows.GetLong(0);
                 lock (sent) if (sent.Contains(id)) continue;
@@ -132,8 +172,6 @@ static class Screenshots
                     found.Add((id, !shot));
             }
             found.Reverse();
-            // Of several photos only the first is the one that was asked for.
-            if (found.FindIndex(f => f.Photo) is var one and >= 0) found = [.. found.Where((f, i) => !f.Photo || i == one)];
             return found;
         }
     }

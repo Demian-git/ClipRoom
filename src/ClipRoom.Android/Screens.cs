@@ -77,7 +77,7 @@ public class SendActivity : Activity
 }
 
 /// <summary>
-/// Opens the camera and sends the photo the moment it is taken: it is picked up from the gallery, which needs the
+/// Opens the camera and sends every photo the moment it is taken, until the camera is closed: they are picked up from the gallery, which needs the
 /// permission to see photos. Without that the camera hands the photo over itself, after asking whether it is good.
 /// Neither way needs the camera permission.
 /// </summary>
@@ -105,7 +105,7 @@ public class CaptureActivity : Activity
     void OpenCamera()
     {
         ClipService.Run(this);
-        Screenshots.AwaitPhoto(ApplicationContext!);
+        Screenshots.FollowCamera(ApplicationContext!);
         try { StartActivity(new Intent(MediaStore.IntentActionStillImageCamera).AddFlags(ActivityFlags.NewTask)); }
         catch (ActivityNotFoundException) { AskCamera(); return; }
         Finish();
@@ -133,7 +133,7 @@ public class CaptureActivity : Activity
             {
                 var picture = Pictures.ReadPhoto(photo);
                 photo.Delete();
-                if (picture is null) Hub.Say("사진을 읽지 못했습니다"); else Hub.Send(picture);
+                if (picture is null) Hub.Say("사진을 읽지 못했습니다"); else Hub.Send(picture, taken: true);
             });
         }
         Finish();
