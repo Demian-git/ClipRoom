@@ -44,6 +44,13 @@ static class Pictures
         catch (Exception e) when (e is Java.Lang.Exception or IOException) { return null; }
     }
 
+    /// <summary>A photo in the gallery, made smaller like one that comes straight from the camera.</summary>
+    public static ClipContent? ReadPhoto(Context context, Uri uri)
+    {
+        try { return Encode(ImageDecoder.CreateSource(context.ContentResolver!, uri), photo: true); }
+        catch (Exception e) when (e is Java.Lang.Exception or IOException) { return null; }
+    }
+
     static ClipContent? Encode(ImageDecoder.Source source, bool photo)
     {
         // The decoder also turns photos the right way up.

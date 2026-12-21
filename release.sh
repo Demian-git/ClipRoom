@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publishes the version in Directory.Build.props as a GitHub release. Installed apps then offer it.
+# Publishes the version in Directory.Build.props as a GitHub release, and to Google Play. Installed apps then offer it.
 # Usage: raise <Version>, commit, then ./release.sh "what is new"
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -12,3 +12,4 @@ dotnet test tests/ClipRoom.Tests
 git push origin HEAD
 gh release create "v$version" dist/ClipRoom.exe dist/ClipRoom.apk dist/update.txt dist/update.txt.sig dist/THIRD-PARTY-NOTICES.txt \
   --repo "$repo" --target "$(git rev-parse HEAD)" --title "ClipRoom $version" --notes "${1:-}"
+./play.sh

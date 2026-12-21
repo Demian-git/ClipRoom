@@ -56,7 +56,7 @@ public class MainActivity : Activity
 
     EditText deviceName = null!;
     TextView localAddress = null!;
-    LinearLayout allSettings = null!, screenshotCard = null!;
+    LinearLayout allSettings = null!, screenshotCard = null!, screenshotOffer = null!;
 
     bool inSettings, joining, refreshing;
     Guid? selected;
@@ -271,7 +271,8 @@ public class MainActivity : Activity
         pause = ui.Button("", Ui.Kind.Outline, () => session.SetPaused(!session.Paused));
         var leave = ui.Button("방 나가기", Ui.Kind.Danger, () => { Hub.Leave(); Refresh(); });
 
-        inside = ui.Stack(24, ui.Stack(8, roomTitle, statusLine), photo, openInvite, inviteCard, todoSection,
+        screenshotOffer = ui.Card();
+        inside = ui.Stack(24, ui.Stack(8, roomTitle, statusLine), ui.Stack(8, photo, screenshotOffer), openInvite, inviteCard, todoSection,
             ui.Stack(8, ui.Label("최근 복사"), noClips, clips),
             ui.Stack(8, ui.Label("파일"), ui.Small("다른 앱에서 공유를 누르고 기기를 고르면 그 기기로 보냅니다. 받은 파일은 다운로드 폴더에 저장됩니다."), files),
             ui.Stack(8, ui.Label("기기"), devices),
@@ -432,6 +433,9 @@ public class MainActivity : Activity
         Refresh();
     }
 
+#if PLAY
+    void Check() => Open(new Intent(Intent.ActionView, Uri.Parse("market://details?id=" + PackageName)));
+#else
     async void Check()
     {
         checkUpdate.Enabled = false;
@@ -443,6 +447,7 @@ public class MainActivity : Activity
         versionText.Text = $"{Updater.Current} · {result}";
         checkUpdate.Enabled = true;
     }
+#endif
 
     /// <summary>The browser downloads it. Android then only accepts it with the same signature as this app.</summary>
     void Install()
@@ -501,16 +506,16 @@ public class MainActivity : Activity
 
     const int AskPhotos = 2;
 
-    void FillScreenshots()
+    void FillScreenshots(LinearLayout card)
     {
-        screenshotCard.RemoveAllViews();
+        card.RemoveAllViews();
         var (wanted, allowed) = (Screenshots.Wanted, Screenshots.Allowed(this));
-        const string what = "폰에서 스크린샷을 찍으면 바로 다른 기기의 클립보드로 보냅니다.";
+        const string what = "화면을 캡처하면 바로 이 폰과 다른 기기의 클립보드에 넣습니다.";
         var note = !wanted ? what
             : allowed ? "켜짐 · " + what
             : "사진 접근 권한이 필요합니다. “모두 허용”을 고르세요.";
         var end = ui.Text(wanted && allowed ? "끄기" : wanted ? "허용" : "켜기", 15, wanted && allowed ? Resource.Color.muted : Resource.Color.primary, bold: true);
-        screenshotCard.AddView(ui.Row(ui.Icon(Resource.Drawable.ic_image), "스크린샷 자동 보내기", note, end, () =>
+        card.AddView(ui.Row(ui.Icon(Resource.Drawable.ic_image), "스크린샷 자동 보내기", note, end, () =>
         {
             // Off, or on without the permission: the tap turns it on and asks. On: off.
             var on = !(wanted && allowed);
@@ -568,7 +573,7 @@ public class MainActivity : Activity
         if (inSettings)
         {
             FillTodo(allSettings, onlyMissing: false);
-            FillScreenshots();
+            FillScreenshots(screenshotCard);
         }
         else if (room is null) RefreshLobby();
         else RefreshRoom(room);
@@ -662,6 +667,10 @@ public class MainActivity : Activity
         code.SetTextColor(ui.C(members.Count == 0 ? Resource.Color.highlight : Resource.Color.text));
         pause.Text = paused ? "다시 공유" : "일시정지";
 
+        // Offered here until it works; to turn it off is in the settings.
+        var offer = !(Screenshots.Wanted && Screenshots.Allowed(this));
+        Ui.Show(screenshotOffer, offer);
+        if (offer) FillScreenshots(screenshotOffer);
         FillTodo(todo, onlyMissing: true);
         Ui.Show(todoSection, todo.ChildCount > 0);
 

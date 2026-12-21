@@ -76,7 +76,11 @@ public class SendActivity : Activity
     }
 }
 
-/// <summary>Opens the camera app and sends the photo as soon as it is confirmed there. It needs no camera permission.</summary>
+/// <summary>
+/// Opens the camera and sends the photo the moment it is taken: it is picked up from the gallery, which needs the
+/// permission to see photos. Without that the camera hands the photo over itself, after asking whether it is good.
+/// Neither way needs the camera permission.
+/// </summary>
 [Activity(Name = "app.cliproom.CaptureActivity", Theme = "@style/Invisible", Label = "ClipRoom", Exported = false, ExcludeFromRecents = true, TaskAffinity = "",
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
 public class CaptureActivity : Activity
@@ -89,6 +93,26 @@ public class CaptureActivity : Activity
         base.OnCreate(state);
         if (state is not null) return;
         if (!Hub.InRoom) { Hub.Say("먼저 방에 들어가 주세요"); Finish(); return; }
+        if (Screenshots.Allowed(this)) OpenCamera(); else RequestPermissions([Screenshots.Needed], 2);
+    }
+
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    {
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (Screenshots.Allowed(this)) OpenCamera(); else AskCamera();
+    }
+
+    void OpenCamera()
+    {
+        ClipService.Run(this);
+        Screenshots.AwaitPhoto(ApplicationContext!);
+        try { StartActivity(new Intent(MediaStore.IntentActionStillImageCamera).AddFlags(ActivityFlags.NewTask)); }
+        catch (ActivityNotFoundException) { AskCamera(); return; }
+        Finish();
+    }
+
+    void AskCamera()
+    {
         Photo.ParentFile!.Mkdirs();
         Photo.Delete();
         var camera = new Intent(MediaStore.ActionImageCapture)

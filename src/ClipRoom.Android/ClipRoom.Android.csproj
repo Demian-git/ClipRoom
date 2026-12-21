@@ -16,6 +16,10 @@
   <PropertyGroup Condition="'$(AutoShare)' == 'true'">
     <DefineConstants>$(DefineConstants);AUTO_SHARE</DefineConstants>
   </PropertyGroup>
+  <!-- -p:Play=true builds the one for Google Play, where new versions come from the store only. -->
+  <PropertyGroup Condition="'$(Play)' == 'true'">
+    <DefineConstants>$(DefineConstants);PLAY</DefineConstants>
+  </PropertyGroup>
   <ItemGroup Condition="'$(AutoShare)' != 'true'">
     <Compile Remove="AutoShareService.cs" />
     <AndroidResource Remove="Resources/xml/auto_share.xml" />

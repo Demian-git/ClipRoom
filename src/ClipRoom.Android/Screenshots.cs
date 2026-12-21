@@ -11,6 +11,7 @@ namespace ClipRoom.Droid;
 /// <summary>
 /// Sends each screenshot the moment it is saved, while the phone is in a room and the user turned it on.
 /// Android tells about new pictures in the media store; the screenshot folder says which are screenshots.
+/// The same watch catches the one photo that “사진 찍어 보내기” waits for, so nothing has to be confirmed in the camera.
 /// </summary>
 static class Screenshots
 {
@@ -26,10 +27,26 @@ static class Screenshots
 
     public static bool Wanted => Hub.Session.SendScreenshots;
 
+    /// <summary>The next photo is waited for no longer than this: later ones are the user's own business.</summary>
+    static readonly TimeSpan PhotoWait = TimeSpan.FromMinutes(2);
+    /// <summary>Since when a photo is waited for, as the media store counts; 0 when none is.</summary>
+    static long photoSince;
+    static DateTimeOffset photoUntil;
+    static bool PhotoAwaited => Interlocked.Read(ref photoSince) != 0 && DateTimeOffset.UtcNow < photoUntil;
+
+    /// <summary>Sends the next photo the camera saves, and only that one.</summary>
+    public static void AwaitPhoto(Context context)
+    {
+        photoUntil = DateTimeOffset.UtcNow + PhotoWait;
+        Interlocked.Exchange(ref photoSince, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        Update(context);
+        main.PostDelayed(() => Update(context), (long)PhotoWait.TotalMilliseconds + 1000);
+    }
+
     /// <summary>Watches when wanted, allowed and in a room; stops otherwise. Safe to call often.</summary>
     public static void Update(Context context)
     {
-        var on = Hub.InRoom && Wanted && Allowed(context) && ClipService.IsRunning;
+        var on = Hub.InRoom && (Wanted || PhotoAwaited) && Allowed(context) && ClipService.IsRunning;
         lock (gate)
         {
             if (on == watcher is not null) return;
@@ -59,22 +76,29 @@ static class Screenshots
         {
             if (looking) { again = true; return; }
             looking = true;
-            main.PostDelayed(() => Task.Run(Look), 400);
+            main.PostDelayed(() => Task.Run(Look), 150);
         }
 
         void Look()
         {
             try
             {
-                foreach (var id in New())
+                foreach (var (id, photo) in New())
                 {
-                    var picture = Pictures.Read(app, ContentUris.WithAppendedId(MediaStore.Images.Media.ExternalContentUri!, id));
+                    var uri = ContentUris.WithAppendedId(MediaStore.Images.Media.ExternalContentUri!, id);
+                    var picture = photo ? Pictures.ReadPhoto(app, uri) : Pictures.Read(app, uri);
                     if (picture is null) continue;
                     lock (sent) sent.Add(id);
-                    var done = Hub.Session.Copied(picture);
-                    // The room shares one clipboard, and this phone is part of it.
+                    if (photo)
+                    {
+                        Interlocked.Exchange(ref photoSince, 0);
+                        Hub.Send(picture);
+                        main.Post(() => Update(app));
+                        continue;
+                    }
+                    // The room shares one clipboard, and this phone is part of it: here first, as sending takes a moment longer.
                     main.Post(() => Hub.Put(picture));
-                    if (done) Hub.Say(Hub.Session.Node.Members.Count is var n and > 0 ? $"스크린샷을 기기 {n}대로 보냈습니다" : "다른 기기가 연결되면 스크린샷을 보냅니다");
+                    if (Hub.Session.Copied(picture)) Hub.Say(Hub.Session.Node.Members.Count is var n and > 0 ? $"스크린샷을 기기 {n}대로 보냈습니다" : "다른 기기가 연결되면 스크린샷을 보냅니다");
                 }
             }
             catch (Exception e) when (e is Java.Lang.Exception or IOException) { /* the next screenshot tries again */ }
@@ -88,12 +112,13 @@ static class Screenshots
             }
         }
 
-        List<long> New()
+        List<(long Id, bool Photo)> New()
         {
-            string[] columns = [IBaseColumns.Id, MediaStore.IMediaColumns.RelativePath, MediaStore.IMediaColumns.DisplayName];
+            string[] columns = [IBaseColumns.Id, MediaStore.IMediaColumns.RelativePath, MediaStore.IMediaColumns.DisplayName, MediaStore.IMediaColumns.DateAdded];
             var where = $"{MediaStore.IMediaColumns.DateAdded} >= ? AND {MediaStore.IMediaColumns.IsPending} = 0";
-            List<long> found = [];
-            using var rows = app.ContentResolver!.Query(MediaStore.Images.Media.ExternalContentUri!, columns, where, [since.ToString()], $"{MediaStore.IMediaColumns.DateAdded} DESC");
+            List<(long Id, bool Photo)> found = [];
+            var photos = PhotoAwaited ? Interlocked.Read(ref photoSince) : long.MaxValue;
+            using var rows = app.ContentResolver!.Query(MediaStore.Images.Media.ExternalContentUri!, columns, where, [Math.Min(since, photos).ToString()], $"{MediaStore.IMediaColumns.DateAdded} DESC");
             if (rows is null) return found;
             while (rows.MoveToNext() && found.Count < 5)
             {
@@ -102,10 +127,13 @@ static class Screenshots
                 // Samsung keeps them in DCIM/Screenshots, most others in Pictures/Screenshots.
                 var folder = rows.GetString(1) ?? "";
                 var name = rows.GetString(2) ?? "";
-                if (folder.Contains("Screenshot", StringComparison.OrdinalIgnoreCase) || name.StartsWith("Screenshot", StringComparison.OrdinalIgnoreCase))
-                    found.Add(id);
+                var shot = folder.Contains("Screenshot", StringComparison.OrdinalIgnoreCase) || name.StartsWith("Screenshot", StringComparison.OrdinalIgnoreCase);
+                if (shot ? Wanted && rows.GetLong(3) >= since : folder.StartsWith("DCIM/", StringComparison.OrdinalIgnoreCase) && rows.GetLong(3) >= photos)
+                    found.Add((id, !shot));
             }
             found.Reverse();
+            // Of several photos only the first is the one that was asked for.
+            if (found.FindIndex(f => f.Photo) is var one and >= 0) found = [.. found.Where((f, i) => !f.Photo || i == one)];
             return found;
         }
     }

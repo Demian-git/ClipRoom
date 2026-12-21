@@ -57,7 +57,9 @@ static class Hub
             ClipService.Stop(app);
             Say($"“{Session.EvictedFrom}” 방에서 내보내졌습니다");
         };
+#if !PLAY
         Session.WatchForUpdates(Updater);
+#endif
         Session.Node.FileSaver = new DownloadsSaver(app);
         Session.Node.MembershipChanged += UpdateShortcuts;
         UpdateShortcuts();
