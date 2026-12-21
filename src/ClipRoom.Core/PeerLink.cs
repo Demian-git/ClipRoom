@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
 
@@ -21,6 +22,10 @@ sealed class PeerLink : IDisposable
     /// <summary>The room whose key opened this connection.</summary>
     public Room Room { get; }
     public bool Dialed { get; }
+    /// <summary>Where the other side takes announcements.</summary>
+    public IPEndPoint Address { get; }
+    /// <summary>The devices the other side says it is connected to. Guarded by the lock of the node.</summary>
+    public IReadOnlyDictionary<Guid, IPEndPoint> Told { get; set; } = new Dictionary<Guid, IPEndPoint>();
     public long OpenedAt { get; } = Environment.TickCount64;
 
     public event Action<PeerLink, Clip>? ClipArrived;
@@ -29,14 +34,17 @@ sealed class PeerLink : IDisposable
     public event Action<PeerLink>? PeerLeft;
     /// <summary>The room has a new key.</summary>
     public event Action<PeerLink, MoveMessage>? Moved;
+    /// <summary>The other side says who else it is connected to.</summary>
+    public event Action<PeerLink, PeersMessage>? PeersTold;
     /// <summary>This device was removed from the room.</summary>
     public event Action<PeerLink>? Removed;
     /// <summary>The other side starts sending files: where they go, or null to refuse them.</summary>
     public Func<PeerLink, FileBeginMessage, Transfer?>? IncomingFiles { get; set; }
     public Func<Transfer, string, long, ISavedFile>? SaveFile { get; set; }
 
-    PeerLink(SecureChannel channel, Room room, HelloMessage peer, bool dialed)
+    PeerLink(SecureChannel channel, Room room, HelloMessage peer, bool dialed, IPAddress ip)
     {
+        Address = new IPEndPoint(ip, peer.Udp is > 0 and <= 65535 ? peer.Udp : NodeOptions.DefaultUdpPort);
         Room = room;
         this.channel = channel;
         Peer = peer;
@@ -52,6 +60,7 @@ sealed class PeerLink : IDisposable
         SecureChannel? channel = null;
         try
         {
+            var ip = ((IPEndPoint)socket.RemoteEndPoint!).Address;
             (channel, var room) = await SecureChannel.OpenMemberAsync(socket, rooms, dialed, ct);
             var signed = me with { Signature = Primitives.Sign(secret, ToSign(channel, me.Device, dialed)) };
             await channel.SendAsync(FrameType.Hello, JsonSerializer.SerializeToUtf8Bytes(signed, Json.Default.HelloMessage), ct);
@@ -59,7 +68,7 @@ sealed class PeerLink : IDisposable
             var peer = type == FrameType.Hello ? JsonSerializer.Deserialize(body.Span, Json.Default.HelloMessage) : null;
             if (peer is not { PublicKey: { } key, Signature: { } signature }) throw new InvalidDataException("Expected a hello.");
             if (!Primitives.Verify(key, ToSign(channel, peer.Device, !dialed), signature)) throw new InvalidDataException("Not the device it claims to be.");
-            return new PeerLink(channel, room!, peer, dialed);
+            return new PeerLink(channel, room!, peer, dialed, ip);
         }
         catch
         {
@@ -93,6 +102,15 @@ sealed class PeerLink : IDisposable
         lock (wake) if (wake.CurrentCount == 0) wake.Release();
     }
 
+    byte[]? peersToTell;
+
+    /// <summary>Only the newest list is sent.</summary>
+    public void Tell(PeersMessage peers)
+    {
+        Volatile.Write(ref peersToTell, JsonSerializer.SerializeToUtf8Bytes(peers, Json.Default.PeersMessage));
+        lock (wake) if (wake.CurrentCount == 0) wake.Release();
+    }
+
     /// <summary>One last message. The other side hangs up once it has read it; hanging up first could lose it.</summary>
     public async Task FinishAsync(byte type, byte[]? body = null)
     {
@@ -119,6 +137,7 @@ sealed class PeerLink : IDisposable
         while (true)
         {
             await wake.WaitAsync(ct);
+            if (Interlocked.Exchange(ref peersToTell, null) is { } peers) await channel.SendAsync(FrameType.Peers, peers, ct);
             while (Next() is var (clip, keep))
             {
                 var data = clip.Content.Data;
@@ -186,6 +205,9 @@ sealed class PeerLink : IDisposable
                 case FrameType.Move:
                     if (JsonSerializer.Deserialize(body.Span, Json.Default.MoveMessage) is { } move) Moved?.Invoke(this, move);
                     return;
+                case FrameType.Peers:
+                    if (JsonSerializer.Deserialize(body.Span, Json.Default.PeersMessage) is { Peers: not null } peers) PeersTold?.Invoke(this, peers);
+                    break;
                 case FrameType.Removed:
                     Removed?.Invoke(this);
                     return;

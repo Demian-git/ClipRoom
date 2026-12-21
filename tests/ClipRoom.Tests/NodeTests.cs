@@ -81,6 +81,39 @@ public sealed class NodeTests : IDisposable
         return (a, b, c);
     }
 
+    [Fact]
+    public async Task Two_that_cannot_hear_each_other_meet_through_a_third()
+    {
+        // The phone and the tablet know only the PC.
+        var pc = Add("pc");
+        pc.Node.Enter(Room.Create("r"));
+        var phone = Add("phone", pc);
+        await Join(phone, pc);
+        var tablet = Add("tablet", pc);
+        await Join(tablet, pc);
+        await Until(() => Sees(phone, tablet) && Sees(tablet, phone), "the PC brings them together");
+        phone.Node.Publish(ClipContent.FromText("hi"));
+        await Until(() => tablet.Got.Count == 1 && pc.Got.Count == 1, "the clip arrives");
+
+        // Without the PC they still find each other again where they were.
+        Off(pc);
+        await Until(() => !Sees(phone, pc) && !Sees(tablet, pc), "the PC is off");
+        phone.Node.Reconnect();
+        Assert.False(Sees(phone, tablet));
+        await Until(() => Sees(phone, tablet) && Sees(tablet, phone), "together again");
+    }
+
+    [Fact]
+    public async Task A_device_that_left_is_not_looked_for()
+    {
+        var (a, b, c) = await Three();
+        c.Node.Leave();
+        await Until(() => a.Node.Members.Count == 1 && b.Node.Members.Count == 1, "C is gone");
+        await Task.Delay(1000);
+        Assert.Empty(c.Node.Members);
+        Assert.Equal((1, 1), (a.Node.Devices.Count, b.Node.Devices.Count));
+    }
+
     static bool Sees(Device a, Device b) => a.Node.Members.Any(m => m.Id == b.Id);
 
     static async Task Until(Func<bool> ok, string what, int seconds = 10)

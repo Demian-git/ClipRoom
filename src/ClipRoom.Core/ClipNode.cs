@@ -12,7 +12,8 @@ public sealed record NodeOptions
     /// <summary>From <see cref="Primitives.NewIdentity"/>; made anew when null.</summary>
     public byte[]? Secret { get; init; }
     public byte[]? PublicKey { get; init; }
-    public int UdpPort { get; init; } = 47810;
+    public const int DefaultUdpPort = 47810;
+    public int UdpPort { get; init; } = DefaultUdpPort;
     public int TcpPort { get; init; } = 47811;
     public bool Broadcast { get; init; } = true;
     public IPAddress Bind { get; init; } = IPAddress.Any;
@@ -80,6 +81,8 @@ public sealed class ClipNode : IDisposable
 
     readonly Dictionary<Guid, Seen> invites = [];
     readonly Dictionary<Guid, PeerLink> links = [];
+    /// <summary>Where each device was when it was last connected.</summary>
+    readonly Dictionary<Guid, IPEndPoint> lastAt = [];
     readonly Dictionary<Guid, Asking> guests = [];
     readonly HashSet<Guid> dialing = [];
     readonly byte[] secret, publicKey;
@@ -404,6 +407,7 @@ public sealed class ClipNode : IDisposable
             if (room is null) return;
             left = room;
             membership = null;
+            lastAt.Clear();
             current = null;
             history.Clear();
             open = Detach();
@@ -493,6 +497,7 @@ public sealed class ClipNode : IDisposable
     {
         List<Packet> packets = [];
         IPEndPoint? extra;
+        IPEndPoint[] missing;
         TimeSpan? sweepEvery;
         lock (gate)
         {
@@ -500,6 +505,7 @@ public sealed class ClipNode : IDisposable
             else packets.Add(Here(room));
             if (Invitation() is { } open) packets.Add(open);
             extra = manual;
+            missing = Missing();
             sweepEvery = SweepEvery();
         }
         foreach (var packet in packets)
@@ -507,6 +513,7 @@ public sealed class ClipNode : IDisposable
             discovery.Broadcast(packet);
             if (extra is not null) discovery.SendTo(packet, extra);
         }
+        foreach (var to in missing) discovery.SendTo(packets[0], to);
         var now = Environment.TickCount64;
         if (sweepEvery is { } every && now - Volatile.Read(ref sweptAt) >= every.TotalMilliseconds && Interlocked.Exchange(ref sweeping, 1) == 0)
         {
@@ -517,6 +524,44 @@ public sealed class ClipNode : IDisposable
                 finally { Volatile.Write(ref sweeping, 0); }
             });
         }
+    }
+
+    /// <summary>
+    /// Where members that are not connected should be: where they were last, and where the connected ones say they are.
+    /// Two phones on a Wi-Fi that drops broadcasts find each other only this way. Call it locked.
+    /// </summary>
+    IPEndPoint[] Missing()
+    {
+        if (membership is null) return [];
+        var last = lastAt.Where(m => membership.Find(m.Key) is not null);
+        return [.. last.Concat(links.Values.SelectMany(l => l.Told))
+            .Where(m => m.Key != options.DeviceId && !links.ContainsKey(m.Key)).Select(m => m.Value).Distinct()];
+    }
+
+    /// <summary>Tells every connected device where the others are. Call it locked, so that the last list is the newest.</summary>
+    void TellPeers()
+    {
+        foreach (var link in links.Values)
+            link.Tell(new PeersMessage([.. links.Values.Where(l => l != link).Select(l => new PeerAddress(l.Peer.Device, l.Address.Address.ToString(), l.Address.Port))]));
+    }
+
+    void OnPeersTold(PeerLink link, PeersMessage told)
+    {
+        Packet here;
+        IPEndPoint[] missing;
+        lock (gate)
+        {
+            if (!IsCurrent(link)) return;
+            var list = new Dictionary<Guid, IPEndPoint>();
+            foreach (var p in told.Peers.Take(Core.Membership.MaxKnown))
+                if (p is { Udp: > 0 and <= 65535 } && IPAddress.TryParse(p.Ip, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
+                    list[p.Device] = new IPEndPoint(ip, p.Udp);
+            link.Told = list;
+            missing = Missing();
+            here = Here(room!);
+        }
+        // Now, and from here on with every announcement. The answer makes both sides connect.
+        foreach (var to in missing) discovery.SendTo(here, to);
     }
 
     long sweptAt = long.MinValue / 2;
@@ -792,7 +837,7 @@ public sealed class ClipNode : IDisposable
 
     // ---- Connections ----
 
-    HelloMessage Me() => new(options.DeviceId, session, name, options.Platform, publicKey, Files: true);
+    HelloMessage Me() => new(options.DeviceId, session, name, options.Platform, publicKey, Files: true, Udp: UdpPort);
 
     /// <summary>
     /// Both sides may dial, since either may be behind a firewall. The smaller id goes first and the
@@ -913,14 +958,17 @@ public sealed class ClipNode : IDisposable
             news = met != membership;
             membership = met;
             links[link.Peer.Device] = link;
+            lastAt[link.Peer.Device] = link.Address;
             link.ClipArrived += OnClip;
             link.Closed += OnClosed;
             link.Moved += OnMoved;
             link.Removed += OnRemoved;
             link.PeerLeft += OnPeerLeft;
+            link.PeersTold += OnPeersTold;
             link.IncomingFiles = OnIncomingFiles;
             link.SaveFile = (t, path, size) => (FileSaver ?? throw new IOException("No folder.")).Create(t.Id, path, size);
             latest = current;
+            TellPeers();
         }
         old?.Dispose();
         link.Start();
@@ -1016,6 +1064,7 @@ public sealed class ClipNode : IDisposable
         {
             if (!IsCurrent(link)) return;
             links.Remove(link.Peer.Device);
+            TellPeers();
         }
         // Perhaps only the network blinked: look for it right away.
         Hurry();

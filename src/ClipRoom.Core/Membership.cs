@@ -13,7 +13,8 @@ public sealed record KnownDevice(Guid Id, string Name, string Platform, byte[] P
 /// </summary>
 public sealed record Membership(Room Room, IReadOnlyList<KnownDevice> Known, IReadOnlyList<KnownDevice> Removed, IReadOnlyList<Room> Past)
 {
-    const int MaxKnown = 50, MaxRemoved = 50, MaxPast = 8;
+    internal const int MaxKnown = 50;
+    const int MaxRemoved = 50, MaxPast = 8;
 
     public static Membership Of(Room room) => new(room, [], [], []);
 
