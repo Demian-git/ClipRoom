@@ -226,15 +226,20 @@ sealed partial class WinClipboard : IDisposable
         using var source = SKBitmap.Decode(codec);
         if (source is null) return null;
         var (w, h) = (source.Width, source.Height);
-        using var flat = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
-        using (var canvas = new SKCanvas(flat))
+        // A photo is already what is needed: only a picture that can be clear, or comes in other colours, is drawn anew.
+        var ready = source.ColorType == SKColorType.Bgra8888 && source.AlphaType == SKAlphaType.Opaque;
+        using var drawn = ready ? null : new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
+        var flat = drawn ?? source;
+        if (drawn is not null)
         {
+            using var canvas = new SKCanvas(drawn);
             // Programs that read DIB ignore transparency, and would show black. PNG keeps it for the others.
             canvas.Clear(SKColors.White);
             canvas.DrawBitmap(source, 0, 0);
         }
         var stride = w * 4;
-        var dib = new byte[40 + stride * h];
+        var dib = GC.AllocateUninitializedArray<byte>(40 + stride * h);
+        dib.AsSpan(0, 40).Clear();
         BitConverter.TryWriteBytes(dib.AsSpan(0), 40);
         BitConverter.TryWriteBytes(dib.AsSpan(4), w);
         BitConverter.TryWriteBytes(dib.AsSpan(8), h);
@@ -246,8 +251,8 @@ sealed partial class WinClipboard : IDisposable
             pixels.Slice(y * flat.RowBytes, stride).CopyTo(dib.AsSpan(40 + (h - 1 - y) * stride));
         if (codec.EncodedFormat == SKEncodedImageFormat.Png) return (file, dib);
         using var pixmap = flat.PeekPixels();
-        // Level 1: a photo would take seconds otherwise, and this never leaves the computer.
-        using var encoded = pixmap.Encode(new SKPngEncoderOptions(SKPngEncoderFilterFlags.Sub, 1));
+        // Not compressed: that took longer than all the rest, and this never leaves the computer.
+        using var encoded = pixmap.Encode(new SKPngEncoderOptions(SKPngEncoderFilterFlags.None, 0));
         return encoded is null ? null : (encoded.ToArray(), dib);
     }
 

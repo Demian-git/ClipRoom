@@ -434,7 +434,8 @@ public sealed class ClipNode : IDisposable
     public bool Publish(ClipContent content, DateTimeOffset? copiedAt = null, bool taken = false)
     {
         if (content.Data.Length is 0 or > ClipContent.MaxBytes) return false;
-        content.Warm();
+        // How a new photo looks matters only for what comes after it: it goes out first.
+        if (!taken) content.Warm();
         Clip clip;
         PeerLink[] to;
         lock (gate)
@@ -447,10 +448,11 @@ public sealed class ClipNode : IDisposable
             if (copiedAt is { } at && at.ToUnixTimeMilliseconds() <= last) return false;
             var time = Math.Max((copiedAt is { } a && a < now ? a : now).ToUnixTimeMilliseconds(), last + 1);
             clip = new Clip(new ClipStamp(time, options.DeviceId), name, content, now);
-            Remember(clip);
+            Remember(clip, taken);
             to = [.. links.Values];
         }
         foreach (var link in to) link.Send(clip, keep: taken);
+        if (taken) _ = Task.Run(content.Warm);
         Changed?.Invoke();
         return true;
     }
@@ -474,10 +476,10 @@ public sealed class ClipNode : IDisposable
     static bool Repeats(Clip clip, Clip before) =>
         clip.Stamp.Origin == before.Stamp.Origin ? clip.Content.Equal(before.Content) : clip.Content.SameAs(before.Content);
 
-    void Remember(Clip clip)
+    void Remember(Clip clip, bool taken = false)
     {
         current = clip;
-        history.RemoveAll(c => Repeats(clip, c));
+        history.RemoveAll(c => taken ? clip.Content.Equal(c.Content) : Repeats(clip, c));
         history.Insert(0, clip);
         if (history.Count > HistorySize) history.RemoveAt(HistorySize);
     }

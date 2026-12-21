@@ -113,12 +113,12 @@ static class Screenshots
         readonly long since = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 2;
         bool looking, again;
 
-        // A screenshot causes several changes (added, then finished): they are looked at once, a moment later.
+        // A picture causes several changes (added, then finished): those that come while looking are looked at together, after it.
         public override void OnChange(bool selfChange, Uri? uri)
         {
             if (looking) { again = true; return; }
             looking = true;
-            main.PostDelayed(() => Task.Run(Look), 150);
+            Task.Run(Look);
         }
 
         void Look()
