@@ -24,7 +24,7 @@ public sealed class NodeTests : IDisposable
         public bool? Says = true;
         public bool Evicted;
 
-        public Device(string name, Guid? id = null, (byte[], byte[])? keys = null, Func<IPEndPoint, bool>? loses = null)
+        public Device(string name, Guid? id = null, (byte[], byte[])? keys = null, Func<IPEndPoint, bool>? loses = null, bool asleep = false)
         {
             Id = id ?? Guid.NewGuid();
             Keys = keys ?? Primitives.NewIdentity();
@@ -33,6 +33,7 @@ public sealed class NodeTests : IDisposable
                 DeviceId = Id, DeviceName = name, Platform = "test", UdpPort = 0, TcpPort = 0,
                 Broadcast = false, Bind = IPAddress.Loopback, BeaconEvery = TimeSpan.FromMilliseconds(200),
                 Secret = Keys.Secret, PublicKey = Keys.Public, Loses = loses,
+                PingEvery = TimeSpan.FromMilliseconds(200), SilenceLimit = TimeSpan.FromMilliseconds(1000), Asleep = asleep,
             });
             Node.ClipReceived += Got.Enqueue;
             Node.GuestArrived += g => { Asked.Enqueue(g); if (Says is { } answer) Node.Answer(g.Id, answer); };
@@ -44,15 +45,17 @@ public sealed class NodeTests : IDisposable
         public void Dispose() => Node.Dispose();
     }
 
-    Device Add(string name, Device? knows = null, Guid? id = null, (byte[], byte[])? keys = null, Func<IPEndPoint, bool>? loses = null)
+    Device Add(string name, Device? knows = null, Guid? id = null, (byte[], byte[])? keys = null, Func<IPEndPoint, bool>? loses = null, bool asleep = false)
     {
-        var d = new Device(name, id, keys, loses);
+        var d = new Device(name, id, keys, loses, asleep);
         if (knows is not null) d.Node.SetAddress(knows.Address);
         devices.Add(d);
         return d;
     }
 
     public void Dispose() => devices.ForEach(d => d.Dispose());
+
+    static readonly NodeOptions Options = new() { DeviceId = Guid.NewGuid(), DeviceName = "x", Platform = "test" };
 
     /// <summary>Closes the app of this device and returns how to start it again.</summary>
     Func<Device?, Device> Off(Device d)
@@ -124,6 +127,22 @@ public sealed class NodeTests : IDisposable
         phone.Node.Reconnect();
         Assert.False(Sees(phone, tablet));
         await Until(() => Sees(phone, tablet) && Sees(tablet, phone), "together again", 20);
+    }
+
+    [Fact]
+    public async Task A_sleeping_phone_stays_connected_by_answering_pings()
+    {
+        var pc = Add("PC");
+        pc.Node.Enter(Room.Create("r"));
+        var phone = Add("phone", pc, asleep: true);
+        await Join(phone, pc);
+        await Until(() => pc.Node.Members.Count == 1 && phone.Node.Members.Count == 1, "connected");
+        var made = (pc.Node.LinksMade, phone.Node.LinksMade);
+        // Several times the silence the PC accepts, with no ping from the phone.
+        await Task.Delay(3500);
+        Assert.Equal(made, (pc.Node.LinksMade, phone.Node.LinksMade));
+        Assert.True(pc.Node.Publish(ClipContent.FromText("still there")));
+        await Until(() => phone.Got.Any(c => c.Content.Text == "still there"), "the clip arrives");
     }
 
     [Fact]
@@ -788,12 +807,12 @@ public sealed class NodeTests : IDisposable
         var hello = Hello(b.Public);
 
         var (b1, c1) = await Pair();
-        var bSide = PeerLink.OpenAsync(b1, [room], hello, b.Secret, true, default);
+        var bSide = PeerLink.OpenAsync(b1, [room], hello, b.Secret, true, Options, default);
         var (toB, _) = await SecureChannel.OpenMemberAsync(c1, [room], false, default);
         var stolen = (await toB.ReceiveAsync(default)).Body.ToArray();
 
         var (c2, a2) = await Pair();
-        var aSide = PeerLink.OpenAsync(a2, [room], Hello(evil.Public), evil.Secret, false, default);
+        var aSide = PeerLink.OpenAsync(a2, [room], Hello(evil.Public), evil.Secret, false, Options, default);
         var (toA, _) = await SecureChannel.OpenMemberAsync(c2, [room], true, default);
         await toA.SendAsync(FrameType.Hello, stolen, default);
         await Assert.ThrowsAsync<InvalidDataException>(() => aSide);

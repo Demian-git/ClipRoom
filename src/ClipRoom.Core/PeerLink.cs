@@ -7,10 +7,8 @@ namespace ClipRoom.Core;
 /// <summary>A verified connection to one other member.</summary>
 sealed class PeerLink : IDisposable
 {
-    static readonly TimeSpan PingEvery = TimeSpan.FromSeconds(10);
-    static readonly TimeSpan SilenceLimit = TimeSpan.FromSeconds(30);
-
     readonly SecureChannel channel;
+    readonly NodeOptions options;
     readonly CancellationTokenSource stop = new();
     readonly SemaphoreSlim wake = new(0, 1);
     /// <summary>What is still to be sent, oldest first; also the lock for it.</summary>
@@ -41,8 +39,9 @@ sealed class PeerLink : IDisposable
     public Func<PeerLink, FileBeginMessage, Transfer?>? IncomingFiles { get; set; }
     public Func<Transfer, string, long, ISavedFile>? SaveFile { get; set; }
 
-    PeerLink(SecureChannel channel, Room room, HelloMessage peer, bool dialed, IPAddress ip)
+    PeerLink(SecureChannel channel, Room room, HelloMessage peer, bool dialed, IPAddress ip, NodeOptions options)
     {
+        this.options = options;
         Place = Place.Of(ip, peer.Udp, peer.Tcp);
         Room = room;
         this.channel = channel;
@@ -54,7 +53,7 @@ sealed class PeerLink : IDisposable
     /// Proves the room key both ways, then says hello. The hello is signed by the device over the fresh keys of this
     /// connection, so another holder of the room key can neither pretend to be that device nor sit in between.
     /// </summary>
-    public static async Task<PeerLink> OpenAsync(Socket socket, IReadOnlyList<Room> rooms, HelloMessage me, byte[] secret, bool dialed, CancellationToken ct)
+    public static async Task<PeerLink> OpenAsync(Socket socket, IReadOnlyList<Room> rooms, HelloMessage me, byte[] secret, bool dialed, NodeOptions options, CancellationToken ct)
     {
         SecureChannel? channel = null;
         try
@@ -67,7 +66,7 @@ sealed class PeerLink : IDisposable
             var peer = type == FrameType.Hello ? JsonSerializer.Deserialize(body.Span, Json.Default.HelloMessage) : null;
             if (peer is not { PublicKey: { } key, Signature: { } signature }) throw new InvalidDataException("Expected a hello.");
             if (!Primitives.Verify(key, ToSign(channel, peer.Device, !dialed), signature)) throw new InvalidDataException("Not the device it claims to be.");
-            return new PeerLink(channel, room!, peer, dialed, ip);
+            return new PeerLink(channel, room!, peer, dialed, ip, options);
         }
         catch
         {
@@ -84,7 +83,7 @@ sealed class PeerLink : IDisposable
     {
         _ = Task.Run(() => Run(ReceiveLoop));
         _ = Task.Run(() => Run(SendLoop));
-        _ = Task.Run(() => Run(PingLoop));
+        if (!options.Asleep) _ = Task.Run(() => Run(PingLoop));
         _ = Task.Run(() => Run(FileLoop));
     }
 
@@ -204,6 +203,10 @@ sealed class PeerLink : IDisposable
                 case FrameType.Move:
                     if (JsonSerializer.Deserialize(body.Span, Json.Default.MoveMessage) is { } move) Moved?.Invoke(this, move);
                     return;
+                case FrameType.Ping:
+                    // A phone that sleeps sends no pings of its own: the ones that wake it get an answer, or it would be dropped as gone.
+                    await channel.SendAsync(FrameType.Pong, default, ct);
+                    break;
                 case FrameType.Peers:
                     if (JsonSerializer.Deserialize(body.Span, Json.Default.PeersMessage) is { Peers: not null } peers) PeersTold?.Invoke(this, peers);
                     break;
@@ -223,8 +226,8 @@ sealed class PeerLink : IDisposable
     {
         while (true)
         {
-            await Task.Delay(PingEvery, ct);
-            if (Environment.TickCount64 - Volatile.Read(ref lastHeard) > SilenceLimit.TotalMilliseconds) return;
+            await Task.Delay(options.PingEvery, ct);
+            if (Environment.TickCount64 - Volatile.Read(ref lastHeard) > options.SilenceLimit.TotalMilliseconds) return;
             await channel.SendAsync(FrameType.Ping, default, ct);
         }
     }

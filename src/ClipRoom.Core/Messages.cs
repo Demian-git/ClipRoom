@@ -11,8 +11,8 @@ static class FrameType
         Wait = 8, Refused = 9, Left = 10, Move = 11, Removed = 12,
         // Files, to one device. Older versions skip frame types they do not know, and are never sent these anyway.
         FileBegin = 13, FileStart = 14, FileData = 15, FileEnd = 16, FileCancel = 17,
-        // Skipped by older versions as well.
-        Peers = 18;
+        // Skipped by older versions as well, which still count them as a sign of life.
+        Peers = 18, Pong = 19;
 }
 
 /// <param name="Signature">By the key of the device, over this very connection: see <see cref="PeerLink"/>.</param>

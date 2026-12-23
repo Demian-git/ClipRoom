@@ -161,7 +161,7 @@ public class MainActivity : Activity
     }
 
     /// <summary>Android 15 draws apps under the system bars and the keyboard: keep clear of them.</summary>
-    sealed class Insets : Java.Lang.Object, View.IOnApplyWindowInsetsListener
+    internal sealed class Insets : Java.Lang.Object, View.IOnApplyWindowInsetsListener
     {
         public WindowInsets OnApplyWindowInsets(View view, WindowInsets insets)
         {
@@ -301,6 +301,8 @@ public class MainActivity : Activity
             ui.Stack(4, ui.Label("이 기기 주소"), localAddress, ui.Small("다른 기기에서 방이 안 보일 때 이 주소를 입력하세요.")),
             ui.Stack(8, ui.Label("백그라운드 공유"), allSettings),
             ui.Stack(8, ui.Label("스크린샷"), screenshotCard),
+            ui.Stack(8, ui.Label("도구"), ui.Card(ui.Row(ui.Icon(Resource.Drawable.ic_key), "SSH 키 만들기", "서버나 GitHub에 접속할 키를 이 휴대폰에서 만듭니다.",
+                click: () => StartActivity(new Intent(this, typeof(SshKeyActivity)))))),
             ui.Stack(8, ui.Label("버전"), ui.Line(8, Ui.Grow(versionText), checkUpdate)),
             ui.Small("복사한 것을 보내는 다른 방법: 글을 선택하고 나오는 메뉴나 공유 메뉴에서 “ClipRoom으로 보내기”, 알림의 “복사한 것 보내기”, 빠른 설정의 “클립보드 보내기” 타일."));
     }

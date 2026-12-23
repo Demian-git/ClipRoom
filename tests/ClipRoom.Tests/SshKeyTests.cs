@@ -1,0 +1,102 @@
+using System.Diagnostics;
+using ClipRoom.Core;
+using Xunit;
+
+namespace ClipRoom.Tests;
+
+/// <summary>The real ssh-keygen must read, sign and verify with the keys. It has to be installed.</summary>
+public sealed class SshKeyTests : IDisposable
+{
+    readonly string folder = Directory.CreateTempSubdirectory().FullName;
+
+    public void Dispose() => Directory.Delete(folder, true);
+
+    static (int Code, string Output) Run(string? input, params string[] arguments)
+    {
+        var start = new ProcessStartInfo("ssh-keygen") { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        using var process = Process.Start(start)!;
+        if (input is not null) process.StandardInput.Write(File.ReadAllText(input));
+        process.StandardInput.Close();
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        return (process.ExitCode, (output.Result + error).Trim());
+    }
+
+    string Save(SshKey key)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(folder, Guid.NewGuid().ToString("N"))).FullName;
+        var path = Path.Combine(dir, key.FileName);
+        File.WriteAllBytes(path, key.PrivateFile);
+        // ssh-keygen refuses a private key that others can read.
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        return path;
+    }
+
+    void Verify(SshKeyType type, string comment, string passphrase)
+    {
+        var key = SshKey.Generate(type, comment, passphrase);
+        Assert.Equal(passphrase.Length > 0, key.Encrypted);
+        var path = Save(key);
+        // The public key taken again from the private file is the one shown.
+        Assert.Equal((0, key.PublicLine), Run(null, "-y", "-P", passphrase, "-f", path));
+        File.WriteAllText(path + ".pub", key.PublicLine + "\n");
+        Assert.Contains(key.Fingerprint, Run(null, "-l", "-f", path + ".pub").Output);
+
+        // A real signature, checked against the public key.
+        Assert.Equal(0, Run(null, "-p", "-P", passphrase, "-N", "", "-f", path).Code);
+        var message = Path.Combine(Path.GetDirectoryName(path)!, "message");
+        File.WriteAllText(message, "hello");
+        var signed = Run(null, "-Y", "sign", "-n", "file", "-f", path, message);
+        Assert.True(signed.Code == 0, signed.Output);
+        var signers = Path.Combine(Path.GetDirectoryName(path)!, "signers");
+        File.WriteAllText(signers, $"me {key.PublicLine}\n");
+        var verified = Run(message, "-Y", "verify", "-n", "file", "-I", "me", "-f", signers, "-s", message + ".sig");
+        Assert.True(verified.Code == 0, verified.Output);
+    }
+
+    [Fact] public void Ed25519() => Verify(SshKeyType.Ed25519, "galaxy-s24", "");
+    [Fact] public void Ed25519WithPassphrase() => Verify(SshKeyType.Ed25519, "galaxy-s24", "correct horse");
+    [Fact] public void Ed25519WithoutComment() => Verify(SshKeyType.Ed25519, "", "");
+    [Fact] public void Ed25519WithKorean() => Verify(SshKeyType.Ed25519, "내 휴대폰", "비밀 암호 🔑");
+    [Fact] public void Rsa() => Verify(SshKeyType.Rsa, "galaxy-s24", "");
+    [Fact] public void RsaWithPassphrase() => Verify(SshKeyType.Rsa, "galaxy-s24", "correct horse");
+
+    [Fact]
+    public void EveryPaddingLength()
+    {
+        for (var i = 0; i < 17; i++) Verify(SshKeyType.Ed25519, new string('x', i), i % 2 == 0 ? "" : "pw");
+    }
+
+    [Fact]
+    public void CommentIsOneLine()
+    {
+        var key = SshKey.Generate(SshKeyType.Ed25519, "  my\tphone\n  2 ", "");
+        Assert.EndsWith(" my phone 2", key.PublicLine);
+    }
+
+    [Fact]
+    public void WrongPassphraseIsRejected()
+    {
+        var path = Save(SshKey.Generate(SshKeyType.Ed25519, "", "right"));
+        Assert.NotEqual(0, Run(null, "-y", "-P", "wrong", "-f", path).Code);
+    }
+
+    [Fact]
+    public void Ed25519MatchesRfc8032()
+    {
+        var seed = Convert.FromHexString("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        Assert.Equal("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", Convert.ToHexStringLower(Core.Ed25519.PublicKey(seed)));
+    }
+
+    [Fact]
+    public void BlowfishStartsFromPi()
+    {
+        var words = BcryptPbkdf.Pi.Words;
+        Assert.Equal(0x243F6A88u, words[0]);
+        Assert.Equal(0x8979FB1Bu, words[17]);
+        Assert.Equal(0xD1310BA6u, words[18]);
+        Assert.Equal(0x3AC372E6u, words[^1]);
+    }
+}

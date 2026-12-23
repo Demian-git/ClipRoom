@@ -17,6 +17,7 @@ public class ClipService : Service
     static ClipService? running;
     readonly HashSet<Guid> asked = [];
     string? shown;
+    readonly ScreenOn screenOn = new();
 
     /// <summary>The main screen came or went.</summary>
     public static void ScreenChanged() => running?.RefreshGuests();
@@ -36,6 +37,11 @@ public class ClipService : Service
         manager.CreateNotificationChannel(new NotificationChannel(Moving, "파일 보내고 받는 중", NotificationImportance.Low));
         manager.CreateNotificationChannel(new NotificationChannel(Arrived, "받은 파일", NotificationImportance.Default));
         running = this;
+        // Links may have dropped while the phone slept: look for the others when it wakes, not only when the app is opened.
+        var wake = new IntentFilter(Intent.ActionScreenOn);
+        wake.AddAction(Intent.ActionUserPresent);
+        if (OperatingSystem.IsAndroidVersionAtLeast(33)) RegisterReceiver(screenOn, wake, ReceiverFlags.NotExported);
+        else RegisterReceiver(screenOn, wake);
         Screenshots.Update(this);
         Hub.Session.Changed += Refresh;
         Hub.Session.Node.TransfersChanged += RefreshTransfersSoon;
@@ -55,9 +61,15 @@ public class ClipService : Service
         Hub.Session.Changed -= Refresh;
         Hub.Session.Node.TransfersChanged -= RefreshTransfersSoon;
         running = null;
+        UnregisterReceiver(screenOn);
         Screenshots.Update(this);
         foreach (var id in asked) ((NotificationManager)GetSystemService(NotificationService)!).Cancel(id.ToString(), Id);
         base.OnDestroy();
+    }
+
+    sealed class ScreenOn : BroadcastReceiver
+    {
+        public override void OnReceive(Context? context, Intent? intent) => Hub.Session.Node.Hurry();
     }
 
     void RefreshTransfersSoon() => main.Post(RefreshTransfers);

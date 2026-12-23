@@ -27,6 +27,10 @@ public sealed record NodeOptions
     public bool Sweep { get; init; }
     /// <summary>For tests: a network that loses the packets from there.</summary>
     internal Func<IPEndPoint, bool>? Loses { get; init; }
+    internal TimeSpan PingEvery { get; init; } = TimeSpan.FromSeconds(10);
+    internal TimeSpan SilenceLimit { get; init; } = TimeSpan.FromSeconds(30);
+    /// <summary>For tests: like a phone whose processor sleeps, it never pings on its own, but still answers what arrives.</summary>
+    internal bool Asleep { get; init; }
 }
 
 /// <summary>A room that is inviting right now. Rooms that are not stay invisible.</summary>
@@ -983,7 +987,7 @@ public sealed class ClipNode : IDisposable
         limit.CancelAfter(5000);
         HelloMessage me;
         lock (gate) me = Me();
-        var link = await PeerLink.OpenAsync(socket, keys, me, secret, dialed, limit.Token);
+        var link = await PeerLink.OpenAsync(socket, keys, me, secret, dialed, options, limit.Token);
         if (Register(link)) return;
         await HandOver(link);
     }
@@ -1009,6 +1013,9 @@ public sealed class ClipNode : IDisposable
     }
 
     /// <summary>False when the connection was not opened with the current key.</summary>
+    /// <summary>For tests: how many connections were taken into use, so that one dropped and made again shows.</summary>
+    internal int LinksMade { get; private set; }
+
     bool Register(PeerLink link)
     {
         PeerLink? old;
@@ -1023,6 +1030,7 @@ public sealed class ClipNode : IDisposable
             news = met != membership;
             membership = met;
             links[link.Peer.Device] = link;
+            LinksMade++;
             lastAt[link.Peer.Device] = link.Place;
             link.ClipArrived += OnClip;
             link.Closed += OnClosed;
