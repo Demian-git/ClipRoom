@@ -28,6 +28,11 @@ static class Hub
     static Context app = null!;
     static ClipboardManager clipboard = null!;
     static WatchNetwork? watch;
+    /// <summary>
+    /// Kept here, as the garbage collector gives a lock back that nothing refers to: the phone then no longer hears what
+    /// the others announce, a while after the app started.
+    /// </summary>
+    static Android.Net.Wifi.WifiManager.MulticastLock? multicast;
     static long lastRead;
     /// <summary>What was copied before entering a room stays private.</summary>
     static DateTimeOffset enteredAt = DateTimeOffset.MinValue;
@@ -43,13 +48,15 @@ static class Hub
         app = context;
         clipboard = (ClipboardManager)app.GetSystemService(Context.ClipboardService)!;
         // Without this lock phones drop broadcast packets to save power.
-        var multicast = ((Android.Net.Wifi.WifiManager)app.GetSystemService(Context.WifiService)!).CreateMulticastLock("cliproom")!;
+        multicast = ((Android.Net.Wifi.WifiManager)app.GetSystemService(Context.WifiService)!).CreateMulticastLock("cliproom")!;
         multicast.SetReferenceCounted(false);
         multicast.Acquire();
 
         var name = Settings.Global.GetString(app.ContentResolver, "device_name") ?? Build.Model ?? "Android";
         ClipContent.LookAt = Pictures.Look;
-        Session = new ClipSession(System.IO.Path.Combine(app.FilesDir!.AbsolutePath, "state.json"), "android", name);
+        Session = new ClipSession(System.IO.Path.Combine(app.FilesDir!.AbsolutePath, "state.json"), "android", name,
+            // Two phones are where neither may hear the other: a PC hears announcements, or calls every address itself.
+            options => options with { Sweep = true, SweepSparingly = true });
         Session.Apply += clip => main.Post(() => { if (Session.IsLatest(clip)) Put(clip.Content); });
 
         Session.Evicted += () =>
@@ -63,19 +70,37 @@ static class Hub
         Session.Node.FileSaver = new DownloadsSaver(app);
         Session.Node.MembershipChanged += UpdateShortcuts;
         UpdateShortcuts();
+        var networks = (ConnectivityManager)app.GetSystemService(Context.ConnectivityService)!;
         watch = new WatchNetwork();
-        ((ConnectivityManager)app.GetSystemService(Context.ConnectivityService)!).RegisterDefaultNetworkCallback(watch);
+        // The networks the others can be on, whichever one the phone uses for the internet at the moment.
+        var local = new NetworkRequest.Builder().AddTransportType(TransportType.Wifi)!.AddTransportType(TransportType.Ethernet)!.Build()!;
+        networks.RegisterNetworkCallback(local, watch);
     }
 
+    /// <summary>
+    /// A phone moves to another access point, loses the Wi-Fi for a moment, or uses mobile data beside it. Connections
+    /// that still work through all that are left alone.
+    /// </summary>
     sealed class WatchNetwork : ConnectivityManager.NetworkCallback
     {
-        long? last;
+        readonly Dictionary<long, string> addresses = [];
 
-        public override void OnAvailable(Network network)
+        /// <summary>Also called when it appears, and for every detail: only the addresses matter.</summary>
+        public override void OnLinkPropertiesChanged(Network network, LinkProperties properties)
         {
-            var changed = last is not null && last != network.NetworkHandle;
-            last = network.NetworkHandle;
-            if (changed) Session.Node.Reconnect(); else Session.Node.Hurry();
+            var now = string.Join(", ", properties.LinkAddresses?.Select(a => a.Address).OfType<Java.Net.Inet4Address>().Select(a => a.HostAddress) ?? []);
+            lock (addresses)
+            {
+                if (now.Length == 0 || addresses.TryGetValue(network.NetworkHandle, out var before) && before == now) return;
+                addresses[network.NetworkHandle] = now;
+            }
+            Session.Node.NetworkChanged($"와이파이 연결됨 {now}");
+        }
+
+        public override void OnLost(Network network)
+        {
+            lock (addresses) if (!addresses.Remove(network.NetworkHandle)) return;
+            Session.Node.NetworkChanged("와이파이 끊김");
         }
     }
 

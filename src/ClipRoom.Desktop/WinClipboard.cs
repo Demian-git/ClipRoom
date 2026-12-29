@@ -79,27 +79,27 @@ sealed partial class WinClipboard : IDisposable
         return done.Task;
     }
 
-    unsafe List<string> ReadFiles()
+    List<string> ReadFiles()
+    {
+        if (!Open()) return [];
+        try { return IsClipboardFormatAvailable(CF_HDROP) && GetClipboardData(CF_HDROP) is var drop && drop != 0 ? FilesIn(drop) : []; }
+        finally { CloseClipboard(); }
+    }
+
+    /// <summary>The paths in a file list of Explorer, copied or dropped.</summary>
+    internal static unsafe List<string> FilesIn(nint drop)
     {
         List<string> paths = [];
-        if (!Open()) return paths;
-        try
+        var count = DragQueryFileW(drop, uint.MaxValue, null, 0);
+        for (uint i = 0; i < count; i++)
         {
-            if (!IsClipboardFormatAvailable(CF_HDROP)) return paths;
-            var drop = GetClipboardData(CF_HDROP);
-            if (drop == 0) return paths;
-            var count = DragQueryFileW(drop, uint.MaxValue, null, 0);
-            for (uint i = 0; i < count; i++)
-            {
-                var length = DragQueryFileW(drop, i, null, 0);
-                if (length == 0) continue;
-                var name = new char[length + 1];
-                fixed (char* at = name)
-                    if (DragQueryFileW(drop, i, at, length + 1) == length) paths.Add(new string(name, 0, (int)length));
-            }
-            return paths;
+            var length = DragQueryFileW(drop, i, null, 0);
+            if (length == 0) continue;
+            var name = new char[length + 1];
+            fixed (char* at = name)
+                if (DragQueryFileW(drop, i, at, length + 1) == length) paths.Add(new string(name, 0, (int)length));
         }
-        finally { CloseClipboard(); }
+        return paths;
     }
 
     void OnUpdate()

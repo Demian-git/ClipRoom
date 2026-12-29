@@ -9,7 +9,7 @@ using Xunit;
 namespace ClipRoom.Tests;
 
 /// <summary>Real sockets on loopback. Nodes find each other through a typed address, as broadcast does not work there.</summary>
-public sealed class NodeTests : IDisposable
+public sealed partial class NodeTests : IDisposable
 {
     readonly List<Device> devices = [];
 
@@ -24,17 +24,19 @@ public sealed class NodeTests : IDisposable
         public bool? Says = true;
         public bool Evicted;
 
-        public Device(string name, Guid? id = null, (byte[], byte[])? keys = null, Func<IPEndPoint, bool>? loses = null, bool asleep = false)
+        public Device(string name, Guid? id = null, (byte[], byte[])? keys = null, Func<IPEndPoint, bool>? loses = null, bool asleep = false, Func<NodeOptions, NodeOptions>? adjust = null)
         {
             Id = id ?? Guid.NewGuid();
             Keys = keys ?? Primitives.NewIdentity();
-            Node = new ClipNode(new NodeOptions
+            var options = new NodeOptions
             {
                 DeviceId = Id, DeviceName = name, Platform = "test", UdpPort = 0, TcpPort = 0,
                 Broadcast = false, Bind = IPAddress.Loopback, BeaconEvery = TimeSpan.FromMilliseconds(200),
                 Secret = Keys.Secret, PublicKey = Keys.Public, Loses = loses,
                 PingEvery = TimeSpan.FromMilliseconds(200), SilenceLimit = TimeSpan.FromMilliseconds(1000), Asleep = asleep,
-            });
+                ProbeTime = TimeSpan.FromMilliseconds(600), RelayAfter = TimeSpan.FromMilliseconds(500),
+            };
+            Node = new ClipNode(adjust?.Invoke(options) ?? options);
             Node.ClipReceived += Got.Enqueue;
             Node.GuestArrived += g => { Asked.Enqueue(g); if (Says is { } answer) Node.Answer(g.Id, answer); };
             Node.Evicted += _ => Evicted = true;
@@ -45,9 +47,9 @@ public sealed class NodeTests : IDisposable
         public void Dispose() => Node.Dispose();
     }
 
-    Device Add(string name, Device? knows = null, Guid? id = null, (byte[], byte[])? keys = null, Func<IPEndPoint, bool>? loses = null, bool asleep = false)
+    Device Add(string name, Device? knows = null, Guid? id = null, (byte[], byte[])? keys = null, Func<IPEndPoint, bool>? loses = null, bool asleep = false, Func<NodeOptions, NodeOptions>? adjust = null)
     {
-        var d = new Device(name, id, keys, loses, asleep);
+        var d = new Device(name, id, keys, loses, asleep, adjust);
         if (knows is not null) d.Node.SetAddress(knows.Address);
         devices.Add(d);
         return d;
@@ -158,12 +160,12 @@ public sealed class NodeTests : IDisposable
 
     static bool Sees(Device a, Device b) => a.Node.Members.Any(m => m.Id == b.Id);
 
-    static async Task Until(Func<bool> ok, string what, int seconds = 10)
+    static async Task Until(Func<bool> ok, string what, int seconds = 10, Func<string>? state = null)
     {
         var end = Environment.TickCount64 + seconds * 1000;
         while (!ok())
         {
-            Assert.True(Environment.TickCount64 < end, "Timed out: " + what);
+            Assert.True(Environment.TickCount64 < end, $"Timed out: {what} {state?.Invoke()}");
             await Task.Delay(20);
         }
     }

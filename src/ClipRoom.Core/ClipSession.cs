@@ -21,16 +21,18 @@ public sealed class ClipSession : IDisposable
             var (secret, publicKey) = Primitives.NewIdentity();
             store.Save(state = state with { Secret = secret, PublicKey = publicKey });
         }
-        var options = new NodeOptions { DeviceId = state.DeviceId, DeviceName = state.DeviceName ?? defaultName, Platform = platform, Secret = state.Secret, PublicKey = state.PublicKey };
+        var options = new NodeOptions { DeviceId = state.DeviceId, DeviceName = state.DeviceName ?? defaultName, Platform = platform, Secret = state.Secret, PublicKey = state.PublicKey,
+            Log = new ConnectionLog(Path.ChangeExtension(statePath, ".log")) };
         Node = new ClipNode(adjust?.Invoke(options) ?? options);
         Node.Changed += () => Changed?.Invoke();
         Node.ClipReceived += clip => { if (!Paused) Apply?.Invoke(clip); };
         if (state.Room is { } room)
         {
-            Node.Enter(new Membership(room, state.Known, state.Removed, state.Past));
+            Node.Enter(new Membership(room, state.Known, state.Removed, state.Past), state.Places);
             if (state.Invite is { } open) _ = Node.InviteAsync(() => Invite.Reopen(open));
         }
         Node.MembershipChanged += SaveMembership;
+        Node.PlacesChanged += () => Update(s => s with { Places = [.. Node.Places] });
         Node.Evicted += room => { EvictedFrom = room.Name; Evicted?.Invoke(); Changed?.Invoke(); };
         Node.SetAddress(ClipNode.ParseAddress(state.Address));
         Node.Start();
@@ -45,7 +47,7 @@ public sealed class ClipSession : IDisposable
         // Read while the state is locked, so that the last one to save has the newest.
         var m = Node.Membership;
         if (m is not null) EvictedFrom = null;
-        return s with { Room = m?.Room, Known = [.. m?.Known ?? []], Removed = [.. m?.Removed ?? []], Past = [.. m?.Past ?? []], 
+        return s with { Room = m?.Room, Known = [.. m?.Known ?? []], Removed = [.. m?.Removed ?? []], Past = [.. m?.Past ?? []], Places = [.. Node.Places],
             // It belongs to this key: a new one ends it.
             Invite = m is not null && s.Room is { } before && before.Key.AsSpan().SequenceEqual(m.Room.Key) ? s.Invite : null };
     });

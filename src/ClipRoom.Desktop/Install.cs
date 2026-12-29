@@ -8,7 +8,7 @@ namespace ClipRoom.Desktop;
 
 /// <summary>
 /// Makes the downloaded ClipRoom.exe an app: a copy in the user's programs folder, a Start menu entry, and a line in
-/// Settings → Apps to remove it. All for this user only, so no administrator is asked.
+/// Settings → Apps to remove it, and an entry in Explorer's right-click menu. All for this user only, so no administrator is asked.
 /// </summary>
 [SupportedOSPlatform("windows")]
 static partial class Install
@@ -59,6 +59,7 @@ static partial class Install
             key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
             key.SetValue("EstimatedSize", (int)(new FileInfo(Exe).Length / 1024), RegistryValueKind.DWord);
         }
+        ShareMenu.Register(Exe);
         // Started with Windows from the old place: from here now.
         if (Startup.IsOn) Startup.Set(true);
     }
@@ -71,6 +72,7 @@ static partial class Install
             try { if (other.Id != Environment.ProcessId) { other.Kill(); other.WaitForExit(5000); } } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         Startup.Set(false);
         try { File.Delete(Shortcut); } catch (IOException) { }
+        ShareMenu.Unregister();
         Registry.CurrentUser.DeleteSubKeyTree(Uninstall, throwOnMissingSubKey: false);
         MessageBoxW(0, "ClipRoom을 지웠습니다.", "ClipRoom", 0x40);
         // A running program cannot delete its own file: a moment after this one ends, cmd does it.

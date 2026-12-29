@@ -20,9 +20,18 @@ sealed class PeerLink : IDisposable
     /// <summary>The room whose key opened this connection.</summary>
     public Room Room { get; }
     public bool Dialed { get; }
-    public Place Place { get; }
+    /// <summary>Where the other side can be reached; null when this connection goes through another device.</summary>
+    public Place? Place { get; }
+    /// <summary>The connection that carries this one, if the two devices cannot reach each other.</summary>
+    public PeerLink? Via { get; }
+    /// <summary>The address of this device on it.</summary>
+    public IPAddress? Local { get; }
+    /// <summary>Why it ended, for the log.</summary>
+    public string Why { get; private set; } = "";
     /// <summary>The devices the other side says it is connected to. Guarded by the lock of the node.</summary>
     public IReadOnlyDictionary<Guid, Place> Told { get; set; } = new Dictionary<Guid, Place>();
+    /// <summary>Those among them that can be reached through it. Guarded the same way.</summary>
+    public IReadOnlySet<Guid> Carries { get; set; } = new HashSet<Guid>();
     public long OpenedAt { get; } = Environment.TickCount64;
 
     public event Action<PeerLink, Clip>? ClipArrived;
@@ -33,16 +42,19 @@ sealed class PeerLink : IDisposable
     public event Action<PeerLink, MoveMessage>? Moved;
     /// <summary>The other side says who else it is connected to.</summary>
     public event Action<PeerLink, PeersMessage>? PeersTold;
+    /// <summary>A frame for, or from, another device. The body is valid only during the call.</summary>
+    public event Action<PeerLink, byte, ReadOnlyMemory<byte>>? Relayed;
     /// <summary>This device was removed from the room.</summary>
     public event Action<PeerLink>? Removed;
     /// <summary>The other side starts sending files: where they go, or null to refuse them.</summary>
     public Func<PeerLink, FileBeginMessage, Transfer?>? IncomingFiles { get; set; }
     public Func<Transfer, string, long, ISavedFile>? SaveFile { get; set; }
 
-    PeerLink(SecureChannel channel, Room room, HelloMessage peer, bool dialed, IPAddress ip, NodeOptions options)
+    PeerLink(SecureChannel channel, Room room, HelloMessage peer, bool dialed, IPAddress? ip, IPAddress? local, PeerLink? via, NodeOptions options)
     {
         this.options = options;
-        Place = Place.Of(ip, peer.Udp, peer.Tcp);
+        if (ip is not null) Place = Place.Of(ip, peer.Udp, peer.Tcp);
+        (Local, Via) = (local, via);
         Room = room;
         this.channel = channel;
         Peer = peer;
@@ -55,23 +67,55 @@ sealed class PeerLink : IDisposable
     /// </summary>
     public static async Task<PeerLink> OpenAsync(Socket socket, IReadOnlyList<Room> rooms, HelloMessage me, byte[] secret, bool dialed, NodeOptions options, CancellationToken ct)
     {
+        IPAddress ip, local;
+        Wire wire;
+        try
+        {
+            ip = ((IPEndPoint)socket.RemoteEndPoint!).Address;
+            local = ((IPEndPoint)socket.LocalEndPoint!).Address;
+            GiveUpAfter(socket, options.UnheardLimit);
+            wire = Wire.Of(socket);
+        }
+        catch { socket.Dispose(); throw; }
+        return await OpenAsync(wire, rooms, me, secret, dialed, ip, local, null, options, ct);
+    }
+
+    /// <summary>The same through another device.</summary>
+    public static Task<PeerLink> OpenAsync(RelayStream stream, IReadOnlyList<Room> rooms, HelloMessage me, byte[] secret, bool dialed, NodeOptions options, CancellationToken ct) =>
+        OpenAsync(new Wire(stream, stream.Dispose), rooms, me, secret, dialed, null, null, stream.Via, options, ct);
+
+    /// <summary>
+    /// How long the system tries to get something across before it calls the connection dead. A phone that sleeps takes
+    /// packets without its apps running, so this tells one that is gone from one that is only quiet.
+    /// </summary>
+    static void GiveUpAfter(Socket socket, TimeSpan limit)
+    {
+        const int tcp = 6, linuxUserTimeout = 18, windowsMaxRetransmit = 5;
+        try
+        {
+            if (OperatingSystem.IsWindows()) socket.SetRawSocketOption(tcp, windowsMaxRetransmit, BitConverter.GetBytes((int)limit.TotalSeconds));
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsAndroid()) socket.SetRawSocketOption(tcp, linuxUserTimeout, BitConverter.GetBytes((int)limit.TotalMilliseconds));
+        }
+        catch (Exception e) when (e is SocketException or PlatformNotSupportedException) { /* the silence limit still ends it */ }
+    }
+
+    static async Task<PeerLink> OpenAsync(Wire wire, IReadOnlyList<Room> rooms, HelloMessage me, byte[] secret, bool dialed, IPAddress? ip, IPAddress? local, PeerLink? via, NodeOptions options, CancellationToken ct)
+    {
         SecureChannel? channel = null;
         try
         {
-            var ip = ((IPEndPoint)socket.RemoteEndPoint!).Address;
-            (channel, var room) = await SecureChannel.OpenMemberAsync(socket, rooms, dialed, ct);
+            (channel, var room) = await SecureChannel.OpenMemberAsync(wire, rooms, dialed, ct);
             var signed = me with { Signature = Primitives.Sign(secret, ToSign(channel, me.Device, dialed)) };
             await channel.SendAsync(FrameType.Hello, JsonSerializer.SerializeToUtf8Bytes(signed, Json.Default.HelloMessage), ct);
             var (type, body) = await channel.ReceiveAsync(ct);
             var peer = type == FrameType.Hello ? JsonSerializer.Deserialize(body.Span, Json.Default.HelloMessage) : null;
             if (peer is not { PublicKey: { } key, Signature: { } signature }) throw new InvalidDataException("Expected a hello.");
             if (!Primitives.Verify(key, ToSign(channel, peer.Device, !dialed), signature)) throw new InvalidDataException("Not the device it claims to be.");
-            return new PeerLink(channel, room!, peer, dialed, ip, options);
+            return new PeerLink(channel, room!, peer, dialed, ip, local, via, options);
         }
         catch
         {
-            channel?.Dispose();
-            socket.Dispose();
+            wire.Close();
             throw;
         }
     }
@@ -83,6 +127,7 @@ sealed class PeerLink : IDisposable
     {
         _ = Task.Run(() => Run(ReceiveLoop));
         _ = Task.Run(() => Run(SendLoop));
+        _ = Task.Run(() => Run(SoonLoop));
         if (!options.Asleep) _ = Task.Run(() => Run(PingLoop));
         _ = Task.Run(() => Run(FileLoop));
     }
@@ -120,15 +165,61 @@ sealed class PeerLink : IDisposable
             await Task.Delay(Timeout.Infinite, limit.Token);
         }
         catch { /* closed by the other side, or it does not answer */ }
-        Close();
+        Close("작별 인사를 보냄");
     }
 
     async Task Run(Func<CancellationToken, Task> loop)
     {
+        // Any failure ends the link; discovery opens a new one.
         try { await loop(stop.Token); }
-        catch { /* any failure ends the link; discovery opens a new one */ }
-        Close();
+        catch (Exception e) { Close(ConnectionLog.Explain(e)); }
+        Close("상대가 떠남");
     }
+
+    // ---- Short frames that must not make the receiving side wait ----
+
+    readonly Queue<(byte Type, byte[]? Body)> soon = new();
+    readonly SemaphoreSlim soonWaiting = new(0, 1);
+    int soonBytes;
+    /// <summary>What is held for a slow device when others send to it through this one.</summary>
+    const int MostSoon = 8 * 1024 * 1024;
+
+    /// <summary>
+    /// Sends it without waiting for that. Whoever receives must go on receiving: when both sides send a lot and each
+    /// waits to get an answer out before it reads on, neither ever does. False when too much is waiting already.
+    /// </summary>
+    public bool Soon(byte type, byte[]? body = null)
+    {
+        lock (soon)
+        {
+            if (type is FrameType.Ping or FrameType.Pong && soon.Any(s => s.Type == type)) return true;
+            if (soonBytes + (body?.Length ?? 0) > MostSoon) return false;
+            soonBytes += body?.Length ?? 0;
+            soon.Enqueue((type, body));
+            if (soonWaiting.CurrentCount == 0) soonWaiting.Release();
+        }
+        return true;
+    }
+
+    async Task SoonLoop(CancellationToken ct)
+    {
+        while (true)
+        {
+            await soonWaiting.WaitAsync(ct);
+            while (true)
+            {
+                (byte Type, byte[]? Body) next;
+                lock (soon)
+                {
+                    if (!soon.TryDequeue(out next)) break;
+                    soonBytes -= next.Body?.Length ?? 0;
+                }
+                await channel.SendAsync(next.Type, next.Body, ct);
+            }
+        }
+    }
+
+    public Task SendAsync(byte type, ReadOnlyMemory<byte> body, CancellationToken ct) => channel.SendAsync(type, body, ct);
 
     async Task SendLoop(CancellationToken ct)
     {
@@ -205,7 +296,13 @@ sealed class PeerLink : IDisposable
                     return;
                 case FrameType.Ping:
                     // A phone that sleeps sends no pings of its own: the ones that wake it get an answer, or it would be dropped as gone.
-                    await channel.SendAsync(FrameType.Pong, default, ct);
+                    Soon(FrameType.Pong);
+                    break;
+                case FrameType.Pong:
+                    answersPings = true;
+                    break;
+                case FrameType.RelayTo or FrameType.RelayFrom:
+                    Relayed?.Invoke(this, type, body);
                     break;
                 case FrameType.Peers:
                     if (JsonSerializer.Deserialize(body.Span, Json.Default.PeersMessage) is { Peers: not null } peers) PeersTold?.Invoke(this, peers);
@@ -227,9 +324,39 @@ sealed class PeerLink : IDisposable
         while (true)
         {
             await Task.Delay(options.PingEvery, ct);
-            if (Environment.TickCount64 - Volatile.Read(ref lastHeard) > options.SilenceLimit.TotalMilliseconds) return;
-            await channel.SendAsync(FrameType.Ping, default, ct);
+            if (Silence > options.SilenceLimit.TotalMilliseconds) { Close($"{Silence / 1000}초 동안 아무 말이 없음"); return; }
+            Soon(FrameType.Ping);
         }
+    }
+
+    long Silence => Environment.TickCount64 - Volatile.Read(ref lastHeard);
+
+    /// <summary>Versions before 0.4.7 never answer a ping.</summary>
+    volatile bool answersPings;
+    int probing;
+
+    /// <summary>Something happened that may have broken it: ask now, and end it if no answer comes, long before the silence limit.</summary>
+    public void Probe(string reason)
+    {
+        Soon(FrameType.Ping);
+        if (!answersPings && !Peer.Relay || Interlocked.Exchange(ref probing, 1) != 0) return;
+        _ = Task.Run(async () =>
+        {
+            var asked = Environment.TickCount64;
+            try
+            {
+                // Several times, as a sleeping phone may be slow and Wi-Fi loses packets.
+                for (var i = 0; i < 4; i++)
+                {
+                    await Task.Delay(options.ProbeTime / 4, stop.Token);
+                    if (Volatile.Read(ref lastHeard) >= asked) return;
+                    Soon(FrameType.Ping);
+                }
+                Close($"확인에 답이 없음 ({reason})");
+            }
+            catch (OperationCanceledException) { }
+            finally { Volatile.Write(ref probing, 0); }
+        });
     }
 
     // ---- Files ----
@@ -246,12 +373,10 @@ sealed class PeerLink : IDisposable
     /// <summary>One transfer after the other; clips still pass in between, frame by frame.</summary>
     public void Send(Transfer transfer, IReadOnlyList<OutgoingFile> files)
     {
-        lock (queued)
-        {
-            if (Volatile.Read(ref closed) != 0) { transfer.End(TransferState.Failed, "연결이 끊겼습니다"); return; }
-            queued.Enqueue(new Outgoing(transfer, files));
-        }
-        filesWaiting.Release();
+        bool gone;
+        lock (queued) if (!(gone = Volatile.Read(ref closed) != 0)) queued.Enqueue(new Outgoing(transfer, files));
+        if (gone) transfer.End(TransferState.Failed, "연결이 끊겼습니다");
+        else filesWaiting.Release();
     }
 
     async Task FileLoop(CancellationToken ct)
@@ -319,8 +444,8 @@ sealed class PeerLink : IDisposable
                 var begin = JsonSerializer.Deserialize(body.Span, Core.Json.Default.FileBeginMessage);
                 if (begin is not { Count: > 0 and <= 100_000, Size: >= 0 }) throw new InvalidDataException("Bad file header.");
                 receiving = IncomingFiles?.Invoke(this, begin);
-                if (receiving is null) await channel.SendAsync(FrameType.FileCancel, Serialize(new FileIdMessage(begin.Id), Core.Json.Default.FileIdMessage), ct);
-                else { var id = begin.Id; receiving.CancelRequested += () => _ = SendCancel(id); }
+                if (receiving is null) Soon(FrameType.FileCancel, Serialize(new FileIdMessage(begin.Id), Core.Json.Default.FileIdMessage));
+                else { var id = begin.Id; receiving.CancelRequested += () => SendCancel(id); }
                 break;
             case FrameType.FileStart when receiving is { } t:
                 var start = JsonSerializer.Deserialize(body.Span, Core.Json.Default.FileStartMessage);
@@ -342,23 +467,26 @@ sealed class PeerLink : IDisposable
                 t.Advance(body.Length);
                 if (fileLeft == 0) Keep();
                 break;
-            case FrameType.FileEnd when receiving is { } t:
+            // With files going both ways, what comes can also be the receipt below.
+            case FrameType.FileEnd when receiving is { } t && Id(body) == t.Id:
                 if (file is not null) { Fail("파일이 덜 왔습니다"); break; }
                 StopReceiving(TransferState.Done, null);
-                await channel.SendAsync(FrameType.FileEnd, Serialize(new FileIdMessage(t.Id), Core.Json.Default.FileIdMessage), ct);
+                Soon(FrameType.FileEnd, Serialize(new FileIdMessage(t.Id), Core.Json.Default.FileIdMessage));
                 break;
             case FrameType.FileEnd:
                 // The receipt for one sent from here.
-                if (JsonSerializer.Deserialize(body.Span, Core.Json.Default.FileIdMessage) is { } kept && Confirmed(kept.Id) is { } whole)
+                if (Id(body) is { } kept && Confirmed(kept) is { } whole)
                     whole.End(TransferState.Done, null);
                 break;
             case FrameType.FileCancel:
-                var cancel = JsonSerializer.Deserialize(body.Span, Core.Json.Default.FileIdMessage);
-                if (receiving is { } r && r.Id == cancel?.Id) StopReceiving(TransferState.Canceled, "보낸 쪽에서 멈췄습니다");
-                if (cancel is not null && (Confirmed(cancel.Id) ?? (Volatile.Read(ref sending) is { } s && s.Id == cancel.Id ? s : null)) is { } stopped)
+                var cancel = Id(body);
+                if (receiving is { } r && r.Id == cancel) StopReceiving(TransferState.Canceled, "보낸 쪽에서 멈췄습니다");
+                if (cancel is { } ended && (Confirmed(ended) ?? (Volatile.Read(ref sending) is { } s && s.Id == ended ? s : null)) is { } stopped)
                     stopped.End(TransferState.Canceled, "받는 쪽에서 받지 않았습니다");
                 break;
         }
+
+        static Guid? Id(ReadOnlyMemory<byte> body) => JsonSerializer.Deserialize(body.Span, Core.Json.Default.FileIdMessage)?.Id;
 
         void Keep()
         {
@@ -380,7 +508,7 @@ sealed class PeerLink : IDisposable
         {
             var id = receiving!.Id;
             StopReceiving(TransferState.Failed, problem);
-            _ = SendCancel(id);
+            SendCancel(id);
         }
     }
 
@@ -397,17 +525,25 @@ sealed class PeerLink : IDisposable
         receiving = null;
     }
 
-    async Task SendCancel(Guid id)
+    void SendCancel(Guid id) => Soon(FrameType.FileCancel, Serialize(new FileIdMessage(id), Core.Json.Default.FileIdMessage));
+
+    /// <summary>Files are on their way: not the moment to change to another connection.</summary>
+    public bool Busy
     {
-        try { await channel.SendAsync(FrameType.FileCancel, Serialize(new FileIdMessage(id), Core.Json.Default.FileIdMessage), stop.Token); }
-        catch { /* the link is gone, and with it the transfer */ }
+        get
+        {
+            if (Volatile.Read(ref sending) is not null || Volatile.Read(ref receiving) is { State: TransferState.Running }) return true;
+            lock (queued) if (queued.Count > 0) return true;
+            lock (unconfirmed) return unconfirmed.Count > 0;
+        }
     }
 
     int closed;
 
-    void Close()
+    public void Close(string why)
     {
         if (Interlocked.Exchange(ref closed, 1) != 0) return;
+        Why = why;
         stop.Cancel();
         channel.Dispose();
         List<Transfer> lost;
@@ -418,5 +554,5 @@ sealed class PeerLink : IDisposable
         Closed?.Invoke(this);
     }
 
-    public void Dispose() => Close();
+    public void Dispose() => Close("이 기기가 닫음");
 }
