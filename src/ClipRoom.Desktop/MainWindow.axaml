@@ -19,6 +19,16 @@
     <ScrollViewer x:Name="Scroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
       <StackPanel Margin="24" Spacing="24">
         <StackPanel x:Name="Guests" Spacing="8" />
+        <Border x:Name="ShareCard" Classes="card" Padding="16" IsVisible="False">
+          <StackPanel Spacing="12">
+            <StackPanel Spacing="4">
+              <TextBlock x:Name="ShareTitle" TextTrimming="CharacterEllipsis" />
+              <TextBlock x:Name="ShareNote" Classes="small wrap" />
+            </StackPanel>
+            <StackPanel x:Name="ShareTo" Spacing="8" />
+            <Button x:Name="CancelShare" Content="취소" HorizontalAlignment="Stretch" />
+          </StackPanel>
+        </Border>
         <Border x:Name="UpdateCard" Classes="card" Padding="16,12" IsVisible="False">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
             <StackPanel Spacing="4" VerticalAlignment="Center">
@@ -103,7 +113,7 @@
 
           <StackPanel Spacing="8">
             <TextBlock Classes="label" Text="파일" />
-            <TextBlock x:Name="FilesHint" Classes="small wrap" Text="파일이나 폴더를 위 목록의 기기 위로 끌어다 놓거나, 탐색기에서 복사한 뒤 기기 위에 마우스를 올리고 Ctrl+V를 누르면 그 기기로 보냅니다." />
+            <TextBlock x:Name="FilesHint" Classes="small wrap" Text="파일이나 폴더를 위 목록의 기기 위로 끌어다 놓으세요. 탐색기에서 파일을 오른쪽 클릭해 “ClipRoom으로 보내기”를 고르거나, 복사한 뒤 기기 위에 마우스를 올리고 Ctrl+V를 누르면 그 기기로 보냅니다." />
             <TextBlock x:Name="FilesError" Classes="error" IsVisible="False" />
             <Border x:Name="FilesCard" Classes="card" IsVisible="False"><StackPanel x:Name="Files" /></Border>
           </StackPanel>

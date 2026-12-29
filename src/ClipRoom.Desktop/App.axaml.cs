@@ -46,10 +46,8 @@ public partial class App : Application
             // Somebody waits at the door: the window comes up, also from the tray.
             session.Node.GuestArrived += _ => Dispatcher.UIThread.Post(() =>
             {
-                Bring();
-                window.ShowGuests();
-                window.Topmost = true;
-                window.Topmost = false;
+                BringOver();
+                window.ShowTop();
             });
             session.WatchForUpdates(new Updater("ClipRoom.exe"));
             window.Quit += () => { quitting = true; desktop.Shutdown(); };
@@ -68,7 +66,11 @@ public partial class App : Application
             desktop.Exit += (_, _) => { if (OperatingSystem.IsWindows()) clipboard?.Dispose(); session.Dispose(); };
             AddTray(desktop);
             window.Refresh();
-            if (desktop.Args?.Contains("--tray") != true) window.Show();
+            // Explorer started it for its right-click entry: the files follow, and bring the window up.
+            if (OperatingSystem.IsWindows())
+                try { ShareMenu.Listen(Share); }
+                catch (System.Runtime.InteropServices.COMException) { /* only the entry in Explorer does not work */ }
+            if (desktop.Args?.Contains("--tray") != true && desktop.Args?.Contains("--share") != true) window.Show();
             if (ShowSignal is { } signal)
                 new Thread(() => { while (signal.WaitOne()) Dispatcher.UIThread.Post(Bring); }) { IsBackground = true }.Start();
         }
@@ -103,6 +105,21 @@ public partial class App : Application
         window.Activate();
         window.Refresh();
     }
+
+    /// <summary>Windows lets only the program in front raise a window. This gets above it without staying there.</summary>
+    void BringOver()
+    {
+        Bring();
+        window.Topmost = true;
+        window.Topmost = false;
+    }
+
+    /// <summary>Files picked in Explorer. It waits for the answer, so the work starts after this returns.</summary>
+    void Share(List<string> paths) => Dispatcher.UIThread.Post(async () =>
+    {
+        BringOver();
+        await window.Share(paths);
+    });
 
     /// <summary>Events come in bursts from network threads: draw once for all of them.</summary>
     void RefreshSoon()

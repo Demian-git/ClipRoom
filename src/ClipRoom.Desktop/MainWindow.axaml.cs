@@ -78,6 +78,7 @@ public partial class MainWindow : Window
         ChangeFilesFolder.Click += async (_, _) => await ChooseFilesFolder();
         ResetFilesFolder.Click += (_, _) => { session.SetFilesFolder(null); ShowSettings(true); };
 
+        CancelShare.Click += (_, _) => { sharing = null; Refresh(); };
         CopyLog.Click += (_, _) =>
         {
             putOnClipboard(ClipContent.FromText(session.Node.Log.ToString()));
@@ -240,10 +241,11 @@ public partial class MainWindow : Window
             UpdateNote.Text = "잠깐 꺼졌다가 새 버전으로 다시 켜집니다.";
         }
         RefreshGuests();
+        RefreshShare();
         if (room is null) RefreshLobby(); else RefreshRoom(room);
     }
 
-    public void ShowGuests() => Scroll.ScrollToHome();
+    public void ShowTop() => Scroll.ScrollToHome();
 
     IReadOnlyList<Guest> shownGuests = [];
 
@@ -442,6 +444,49 @@ public partial class MainWindow : Window
     {
         FilesError.Text = text;
         FilesError.IsVisible = true;
+    }
+
+    // Picked in Explorer, waiting for a device to go to.
+    List<string>? sharing;
+    string? shownShare;
+
+    /// <summary>Files picked with Explorer's right-click entry: sent at once when there is only one device they can go to.</summary>
+    public async Task Share(List<string> paths)
+    {
+        inSettings = false;
+        if (session.Node.Devices is [{ Connected: true, TakesFiles: true } only])
+        {
+            sharing = null;
+            await Send(only, paths);
+            FilesError.BringIntoView();
+            FilesCard.BringIntoView();
+            return;
+        }
+        sharing = paths;
+        Refresh();
+        ShowTop();
+    }
+
+    void RefreshShare()
+    {
+        ShareCard.IsVisible = sharing is not null;
+        if (sharing is not { } paths) { shownShare = null; return; }
+        var to = session.Node.Devices.Where(d => d is { Connected: true, TakesFiles: true }).ToList();
+        // The buttons must not be swapped under the pointer.
+        var key = string.Join('|', to.Select(d => $"{d.Id}{d.Name}")) + (session.Node.Room is null) + string.Join('|', paths);
+        if (key == shownShare) return;
+        shownShare = key;
+        var first = System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(paths[0]));
+        ShareTitle.Text = paths.Count == 1 ? first : $"{first} 외 {paths.Count - 1}개";
+        ShareNote.Text = session.Node.Room is null ? "먼저 방에 들어가야 보낼 수 있습니다."
+            : to.Count == 0 ? "연결된 기기가 없습니다. 연결되면 여기에 나타납니다." : "어느 기기로 보낼까요?";
+        ShareTo.Children.Clear();
+        foreach (var d in to)
+        {
+            var button = new Button { Content = d.Name, Classes = { "primary" }, HorizontalAlignment = HorizontalAlignment.Stretch };
+            button.Click += async (_, _) => { sharing = null; await Send(d, paths); FilesCard.BringIntoView(); };
+            ShareTo.Children.Add(button);
+        }
     }
 
     async Task Send(RoomDevice device, List<string> paths)
