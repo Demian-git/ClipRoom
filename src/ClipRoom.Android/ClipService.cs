@@ -69,7 +69,7 @@ public class ClipService : Service
 
     sealed class ScreenOn : BroadcastReceiver
     {
-        public override void OnReceive(Context? context, Intent? intent) => Hub.Session.Node.Hurry();
+        public override void OnReceive(Context? context, Intent? intent) => Hub.Session.Node.Woke();
     }
 
     void RefreshTransfersSoon() => main.Post(RefreshTransfers);

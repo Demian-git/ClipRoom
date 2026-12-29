@@ -95,7 +95,7 @@ public class MainActivity : Activity
         clipboard.PrimaryClipChanged += OnCopied;
         Hub.OnScreen = true;
         ClipService.ScreenChanged();
-        session.Node.Hurry();
+        session.Node.Woke();
         Screenshots.Update(this);
         Refresh();
         Tick();
@@ -303,6 +303,8 @@ public class MainActivity : Activity
             ui.Stack(8, ui.Label("스크린샷"), screenshotCard),
             ui.Stack(8, ui.Label("도구"), ui.Card(ui.Row(ui.Icon(Resource.Drawable.ic_key), "SSH 키 만들기", "서버나 GitHub에 접속할 키를 이 휴대폰에서 만듭니다.",
                 click: () => StartActivity(new Intent(this, typeof(SshKeyActivity)))))),
+            ui.Stack(8, ui.Label("연결 기록"), ui.Small("기기가 끊기거나 서로 못 찾은 이유가 남습니다. 기기 이름과 집 안 주소만 있고, 복사한 내용이나 초대 코드는 없습니다."),
+                ui.Button("연결 기록 복사", Ui.Kind.Outline, () => { Hub.Put(ClipContent.FromText(session.Node.Log.ToString())); Hub.Say("복사했습니다"); })),
             ui.Stack(8, ui.Label("버전"), ui.Line(8, Ui.Grow(versionText), checkUpdate)),
             ui.Small("복사한 것을 보내는 다른 방법: 글을 선택하고 나오는 메뉴나 공유 메뉴에서 “ClipRoom으로 보내기”, 알림의 “복사한 것 보내기”, 빠른 설정의 “클립보드 보내기” 타일."));
     }
@@ -686,7 +688,7 @@ public class MainActivity : Activity
             remove.Click += (_, _) => RemoveDevice(d.Id);
             devices.AddView(ui.Rule());
             devices.AddView(ui.Row(ui.Icon(d.Platform == "android" ? Resource.Drawable.ic_phone : Resource.Drawable.ic_window), d.Name,
-                sure ? "다시 초대해야 들어올 수 있습니다" : !d.Connected ? "연결 안 됨" : d.TakesFiles ? "연결됨" : "연결됨 · 업데이트해야 파일을 받을 수 있습니다", remove));
+                sure ? "다시 초대해야 들어올 수 있습니다" : !d.Connected ? "연결 안 됨" : d.Relayed ? "연결됨 · 다른 기기를 거쳐서" : d.TakesFiles ? "연결됨" : "연결됨 · 업데이트해야 파일을 받을 수 있습니다", remove));
         }
         RefreshFiles();
 

@@ -146,6 +146,11 @@
           <CheckBox x:Name="Autostart" Content="Windows를 켤 때 함께 시작" />
           <TextBlock Classes="small wrap" Text="창을 닫아도 작업 표시줄 알림 영역에서 계속 공유합니다. 완전히 끄려면 알림 영역 아이콘을 오른쪽 클릭해 종료를 고르세요." />
           <StackPanel Spacing="8">
+            <TextBlock Classes="label" Text="연결 기록" />
+            <TextBlock Classes="small wrap" Text="기기가 끊기거나 서로 못 찾은 이유가 남습니다. 기기 이름과 집 안 주소만 있고, 복사한 내용이나 초대 코드는 없습니다." />
+            <Button x:Name="CopyLog" Content="연결 기록 복사" />
+          </StackPanel>
+          <StackPanel Spacing="8">
             <TextBlock Classes="label" Text="버전" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
               <TextBlock x:Name="VersionText" VerticalAlignment="Center" TextWrapping="Wrap" />

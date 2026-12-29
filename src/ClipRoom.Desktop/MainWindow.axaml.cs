@@ -78,6 +78,12 @@ public partial class MainWindow : Window
         ChangeFilesFolder.Click += async (_, _) => await ChooseFilesFolder();
         ResetFilesFolder.Click += (_, _) => { session.SetFilesFolder(null); ShowSettings(true); };
 
+        CopyLog.Click += (_, _) =>
+        {
+            putOnClipboard(ClipContent.FromText(session.Node.Log.ToString()));
+            CopyLog.Content = "복사했습니다";
+            DispatcherTimer.RunOnce(() => CopyLog.Content = "연결 기록 복사", TimeSpan.FromSeconds(1.5));
+        };
         VersionText.Text = Updater.Current.ToString();
         CheckUpdate.Click += async (_, _) => await Check();
         InstallUpdate.Click += async (_, _) => await Install();
@@ -353,7 +359,7 @@ public partial class MainWindow : Window
     {
         var devices = session.Node.Devices;
         // Rebuilt only when something shown changes: rows must not be replaced under a drag.
-        var key = string.Join('|', devices.Select(d => $"{d.Id}{d.Name}{d.Connected}{d.TakesFiles}")) + removing + session.Node.DeviceName;
+        var key = string.Join('|', devices.Select(d => $"{d.Id}{d.Name}{d.Connected}{d.Relayed}{d.TakesFiles}")) + removing + session.Node.DeviceName;
         if (key == shownDevices) return;
         shownDevices = key;
         Devices.Children.Clear();
@@ -366,6 +372,7 @@ public partial class MainWindow : Window
             Avalonia.Automation.AutomationProperties.SetName(remove, $"{d.Name} {remove.Content}");
             var note = sure ? "다시 초대해야 들어올 수 있습니다"
                 : !d.Connected ? "연결 안 됨"
+                : d.Relayed ? "연결됨 · 다른 기기를 거쳐서"
                 : d.TakesFiles ? "연결됨" : "연결됨 · 업데이트해야 파일을 받을 수 있습니다";
             var row = DeviceRow(d.Name, note, d.Platform, false, remove);
             if (d.Connected && d.TakesFiles)
