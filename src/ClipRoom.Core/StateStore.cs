@@ -16,6 +16,8 @@ public sealed record SavedState
     public KnownDevice[] Known { get; init; } = [];
     public KnownDevice[] Removed { get; init; } = [];
     public Room[] Past { get; init; } = [];
+    /// <summary>Where the others were last: after a restart two phones may have no other way to find each other.</summary>
+    public PeerAddress[] Places { get; init; } = [];
     /// <summary>The standing invite, so that the code stays the same.</summary>
     public SavedInvite? Invite { get; init; }
     /// <summary>An address typed by hand, for networks that block broadcast.</summary>

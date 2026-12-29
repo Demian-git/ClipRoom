@@ -50,10 +50,10 @@ sealed class Discovery : IDisposable
                 else if (packet?.App?.StartsWith("cliproom/", StringComparison.Ordinal) == true)
                     OtherVersion?.Invoke();
             }
-            catch (OperationCanceledException) { return; }
-            catch (ObjectDisposedException) { return; }
             catch (JsonException) { /* someone else's packet */ }
-            catch (SocketException) { try { await Task.Delay(500, stop.Token); } catch { return; } }
+            // Whatever else goes wrong, also in what is done with a packet: a device that stops listening here is not found again.
+            catch (Exception) when (!stop.IsCancellationRequested) { try { await Task.Delay(500, stop.Token); } catch { return; } }
+            catch (Exception) { return; }
         }
     }
 
@@ -131,6 +131,20 @@ sealed class Discovery : IDisposable
             }
         }
         catch (Exception e) when (e is NetworkInformationException or PlatformNotSupportedException or UnauthorizedAccessException) { }
+        return found;
+    }
+
+    /// <summary>The addresses this device has right now; empty when the system does not say.</summary>
+    public static HashSet<IPAddress> OwnAddresses()
+    {
+        var found = new HashSet<IPAddress>();
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+                if (nic.OperationalStatus == OperationalStatus.Up)
+                    foreach (var a in nic.GetIPProperties().UnicastAddresses) found.Add(a.Address);
+        }
+        catch (Exception e) when (e is NetworkInformationException or PlatformNotSupportedException or UnauthorizedAccessException) { return []; }
         return found;
     }
 

@@ -6,8 +6,22 @@ namespace ClipRoom.Core;
 
 public sealed class WrongKeyException() : Exception("The other device uses a different key.");
 
+/// <summary>What a connection runs over: a socket, or another connection that carries it.</summary>
+sealed record Wire(Stream Stream, Action Close)
+{
+    public static Wire Of(Socket socket)
+    {
+        socket.NoDelay = true;
+        return new(new NetworkStream(socket, ownsSocket: false), () =>
+        {
+            try { socket.Shutdown(SocketShutdown.Both); } catch { /* already gone */ }
+            socket.Dispose();
+        });
+    }
+}
+
 /// <summary>
-/// One encrypted TCP connection. Fresh P-256 keys are agreed per connection and mixed with a key both
+/// One encrypted connection. Fresh P-256 keys are agreed per connection and mixed with a key both
 /// sides already have: the room key between members, or the stretched invite code for a newcomer.
 /// So recorded traffic stays closed even if that key leaks later. See docs/PROTOCOL.md.
 /// </summary>
@@ -20,8 +34,8 @@ sealed class SecureChannel : IDisposable
     static readonly byte[] Magic = "CLR2"u8.ToArray();
     const byte MemberMode = 1, InviteMode = 2;
 
-    readonly Socket socket;
-    readonly NetworkStream stream;
+    readonly Wire wire;
+    readonly Stream stream;
     readonly AesGcm sendKey, receiveKey;
     readonly SemaphoreSlim sendLock = new(1, 1);
     readonly byte[] sendFrame = new byte[4 + MaxPlain + TagSize];
@@ -32,23 +46,26 @@ sealed class SecureChannel : IDisposable
     /// <summary>Hash of both opening messages: different for every connection, the same at both ends.</summary>
     public byte[] Transcript { get; }
 
-    SecureChannel(Socket socket, NetworkStream stream, byte[] sendKey, byte[] receiveKey, byte[] transcript)
+    SecureChannel(Wire wire, byte[] sendKey, byte[] receiveKey, byte[] transcript)
     {
         Transcript = transcript;
-        this.socket = socket;
-        this.stream = stream;
+        this.wire = wire;
+        stream = wire.Stream;
         this.sendKey = new AesGcm(sendKey, TagSize);
         this.receiveKey = new AesGcm(receiveKey, TagSize);
     }
 
     /// <summary>Between members. Whoever cannot prove the room key gets no answer at all, only a closed connection.</summary>
     /// <param name="rooms">The one to dial, or when answering all whose key is accepted.</param>
+    public static Task<(SecureChannel Channel, Room? Room)> OpenMemberAsync(Wire wire, IReadOnlyList<Room> rooms, bool dialed, CancellationToken ct) =>
+        OpenAsync(wire, MemberMode, rooms, null, dialed, ct);
+
     public static Task<(SecureChannel Channel, Room? Room)> OpenMemberAsync(Socket socket, IReadOnlyList<Room> rooms, bool dialed, CancellationToken ct) =>
-        OpenAsync(socket, MemberMode, rooms, null, dialed, ct);
+        OpenMemberAsync(Wire.Of(socket), rooms, dialed, ct);
 
     /// <summary>Between a newcomer and the host of an invite. The code is proved by the first frame, newcomer first.</summary>
     public static async Task<SecureChannel> OpenInviteAsync(Socket socket, byte[] inviteKey, bool dialed, CancellationToken ct) =>
-        (await OpenAsync(socket, InviteMode, [], inviteKey, dialed, ct)).Channel;
+        (await OpenAsync(Wire.Of(socket), InviteMode, [], inviteKey, dialed, ct)).Channel;
 
     /// <summary>What a dialing stranger wants, read without taking it off the socket.</summary>
     public static async Task<bool> WantsInviteAsync(Socket socket, CancellationToken ct)
@@ -63,10 +80,9 @@ sealed class SecureChannel : IDisposable
         return head[4] == InviteMode;
     }
 
-    static async Task<(SecureChannel Channel, Room? Room)> OpenAsync(Socket socket, byte mode, IReadOnlyList<Room> rooms, byte[]? inviteKey, bool dialed, CancellationToken ct)
+    static async Task<(SecureChannel Channel, Room? Room)> OpenAsync(Wire wire, byte mode, IReadOnlyList<Room> rooms, byte[]? inviteKey, bool dialed, CancellationToken ct)
     {
-        socket.NoDelay = true;
-        var stream = new NetworkStream(socket, ownsSocket: false);
+        var stream = wire.Stream;
         using var mine = new EphemeralKey();
         var hello = new byte[PrologueSize];
         Magic.CopyTo(hello, 0);
@@ -100,8 +116,8 @@ sealed class SecureChannel : IDisposable
         CryptographicOperations.ZeroMemory(secret);
         var (dialKey, acceptKey) = (keys[..32], keys[32..]);
         return (dialed
-            ? new SecureChannel(socket, stream, dialKey, acceptKey, transcript)
-            : new SecureChannel(socket, stream, acceptKey, dialKey, transcript), room);
+            ? new SecureChannel(wire, dialKey, acceptKey, transcript)
+            : new SecureChannel(wire, acceptKey, dialKey, transcript), room);
     }
 
     /// <summary>The proof covers this side's message and, for the answer, the one it answers.</summary>
@@ -177,9 +193,5 @@ sealed class SecureChannel : IDisposable
     }
 
     // The AES objects are left to the finalizer: a send may still be running on another thread.
-    public void Dispose()
-    {
-        try { socket.Shutdown(SocketShutdown.Both); } catch { /* already gone */ }
-        socket.Dispose();
-    }
+    public void Dispose() => wire.Close();
 }

@@ -12,14 +12,17 @@ static class FrameType
         // Files, to one device. Older versions skip frame types they do not know, and are never sent these anyway.
         FileBegin = 13, FileStart = 14, FileData = 15, FileEnd = 16, FileCancel = 17,
         // Skipped by older versions as well, which still count them as a sign of life.
-        Peers = 18, Pong = 19;
+        Peers = 18, Pong = 19,
+        // Between two devices that cannot reach each other, through one that reaches both: to it, and from it. See RelayStream.
+        RelayTo = 20, RelayFrom = 21;
 }
 
 /// <param name="Signature">By the key of the device, over this very connection: see <see cref="PeerLink"/>.</param>
 /// <param name="Files">It takes files (0.3 and later).</param>
 /// <param name="Udp">Where it listens for announcements; 0 from versions that do not say, which all use the usual port.</param>
 /// <param name="Tcp">The same for connections.</param>
-sealed record HelloMessage(Guid Device, Guid Session, string Name, string Platform, byte[] PublicKey, byte[]? Signature = null, bool Files = false, int Udp = 0, int Tcp = 0);
+/// <param name="Relay">It passes on what others send each other, and takes connections that come that way.</param>
+sealed record HelloMessage(Guid Device, Guid Session, string Name, string Platform, byte[] PublicKey, byte[]? Signature = null, bool Files = false, int Udp = 0, int Tcp = 0, bool Relay = false);
 
 /// <summary>Files follow, each as FileStart and FileData frames, then FileEnd.</summary>
 sealed record FileBeginMessage(Guid Id, string Name, int Count, long Size);
@@ -28,7 +31,8 @@ sealed record FileIdMessage(Guid Id);
 
 /// <summary>The other devices the sender is connected to, and where: they may not hear each other. Replaces the list before.</summary>
 sealed record PeersMessage(PeerAddress[] Peers);
-sealed record PeerAddress(Guid Device, string Ip, int Udp, int Tcp = 0);
+/// <param name="Relay">It takes connections that come through another device.</param>
+public sealed record PeerAddress(Guid Device, string Ip, int Udp, int Tcp = 0, bool Relay = false);
 
 /// <summary>Where a device takes announcements and connections.</summary>
 sealed record Place(IPAddress Ip, int Udp, int Tcp)
@@ -79,7 +83,20 @@ sealed record Packet(string App, string Type, Guid Invite = default, string? Nam
     }
 }
 
-sealed record MemberBeacon(Guid Device, int Port, bool Bye = false);
+/// <param name="Session">Of this run of the app: a connection made with another one is dead.</param>
+/// <param name="With">Short ids of the devices it has a direct connection to. Who thinks to have one and is not named here has a dead one. Null from versions that do not say.</param>
+sealed record MemberBeacon(Guid Device, int Port, bool Bye = false, Guid Session = default, string? With = null)
+{
+    const int IdSize = 8;
+    static string Short(Guid id) => id.ToString("N")[..IdSize];
+    public static string Name(IEnumerable<Guid> ids) => string.Concat(ids.Select(Short));
+    public bool Names(Guid id)
+    {
+        for (var i = 0; With is not null && i + IdSize <= With.Length; i += IdSize)
+            if (With.AsSpan(i, IdSize).SequenceEqual(Short(id))) return true;
+        return false;
+    }
+}
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault)]
 [JsonSerializable(typeof(HelloMessage))]
