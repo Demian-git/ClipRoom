@@ -112,7 +112,7 @@ public sealed class ClipNode : IDisposable
 
     readonly Dictionary<Guid, Seen> invites = [];
     readonly Dictionary<Guid, PeerLink> links = [];
-    /// <summary>Where each device was when it was last connected.</summary>
+    /// <summary>Where each device was when it was last connected, also through another one.</summary>
     readonly Dictionary<Guid, Place> lastAt = [];
     readonly Dictionary<(Guid Device, Place At), DirectDial> direct = [];
     readonly Dictionary<Guid, Asking> guests = [];
@@ -439,6 +439,7 @@ public sealed class ClipNode : IDisposable
         lock (gate) attempt = mine;
         var until = Environment.TickCount64 + (long)(timeout ?? TimeSpan.FromSeconds(12)).TotalMilliseconds;
         IPEndPoint? host = null;
+        var hostPort = 0;
         while (!mine.Done.Task.IsCompleted && (Volatile.Read(ref mine.Waiting) > 0 || Environment.TickCount64 < until))
         {
             if (Volatile.Read(ref mine.Waiting) > 0)
@@ -454,7 +455,7 @@ public sealed class ClipNode : IDisposable
                 seen = new Seen(new NearbyRoom(target, "", ""), ticket.TcpPort, new IPEndPoint(ip, ticket.UdpPort), 0);
             if (seen is not null)
             {
-                host = seen.From;
+                (host, hostPort) = (seen.From, seen.Port);
                 Knock(target, host);
                 _ = Task.Run(() => DialHost(seen, mine));
             }
@@ -468,8 +469,14 @@ public sealed class ClipNode : IDisposable
             Enter(joined);
             // Straight to the host as well, in case broadcast only works one way.
             Packet here;
-            lock (gate) here = Here(joined);
-            if (host is not null) discovery.SendTo(here, host);
+            CancellationToken ct;
+            lock (gate) (here, ct) = (Here(joined), roomStop.Token);
+            if (host is not null)
+            {
+                discovery.SendTo(here, host);
+                // And without waiting for an answer to that, as for a member that is missing. Its id is not known yet.
+                _ = Task.Run(() => DialDirect(default, Place.Of(host.Address, host.Port, hostPort), new DirectDial(), joined, ct));
+            }
         }
         return (result, joined);
     }
@@ -653,7 +660,12 @@ public sealed class ClipNode : IDisposable
         {
             // The packets go first, and then the smaller id, so that normally only one connection is made.
             await Task.Delay(options.DeviceId.CompareTo(device) > 0 ? 2300 : 1500, ct);
-            lock (gate) if (links.TryGetValue(device, out var link) && (link.Via is null || link.Busy)) return;
+            lock (gate)
+            {
+                if (links.TryGetValue(device, out var link) && (link.Via is null || link.Busy)) return;
+                // The router gave the address to a device that is connected: dialing it would only replace that connection.
+                if (links.Values.Any(l => at.Equals(l.Place))) return;
+            }
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             // Long enough for a few tries of the system, as a sleeping phone may miss the first.
             limit.CancelAfter(10_000);
@@ -1266,7 +1278,12 @@ public sealed class ClipNode : IDisposable
             membership = met;
             links[link.Peer.Device] = link;
             LinksMade++;
-            if (link.Place is not null) { moved = !lastAt.TryGetValue(link.Peer.Device, out var was) || was != link.Place; lastAt[link.Peer.Device] = link.Place; }
+            // Through another device: where that one says it is, for when it is off and the two are on their own.
+            if ((link.Place ?? link.Via?.Told.GetValueOrDefault(link.Peer.Device)) is { } at)
+            {
+                moved = !at.Equals(lastAt.GetValueOrDefault(link.Peer.Device));
+                lastAt[link.Peer.Device] = at;
+            }
             foreach (var l in links.Values.Where(l => l.Via == old && old is not null)) orphans.Add(l);
             link.ClipArrived += OnClip;
             link.Closed += OnClosed;

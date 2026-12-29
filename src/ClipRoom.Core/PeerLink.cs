@@ -219,7 +219,12 @@ sealed class PeerLink : IDisposable
         }
     }
 
-    public Task SendAsync(byte type, ReadOnlyMemory<byte> body, CancellationToken ct) => channel.SendAsync(type, body, ct);
+    /// <summary>
+    /// For a connection that this one carries. When that one is given up, only the waiting ends: a frame that is cut off
+    /// halfway, or a number that is skipped, would leave this connection unreadable for the other side.
+    /// </summary>
+    /// <param name="body">Not to be used again, as it may be sent after this returns.</param>
+    public Task SendAsync(byte type, byte[] body, CancellationToken ct) => channel.SendAsync(type, body, stop.Token).WaitAsync(ct);
 
     async Task SendLoop(CancellationToken ct)
     {

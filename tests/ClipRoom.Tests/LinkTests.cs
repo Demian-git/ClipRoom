@@ -114,6 +114,64 @@ public sealed partial class NodeTests
     }
 
     [Fact]
+    public async Task Two_that_met_only_through_a_third_find_each_other_when_it_is_off()
+    {
+        // The Wi-Fi never passes an announcement between them, and a connection only later.
+        var blocked = true;
+        var pc = Add("pc");
+        pc.Node.Enter(Room.Create("r"));
+        bool Between(IPEndPoint at) => at.Port != pc.Node.UdpPort && at.Port != pc.Node.TcpPort;
+        NodeOptions Closed(NodeOptions o) => o with { Blocks = at => Volatile.Read(ref blocked) && Between(at) };
+        var phone = Add("phone", pc, loses: Between, adjust: Closed);
+        await Join(phone, pc);
+        var tablet = Add("tablet", pc, loses: Between, adjust: Closed);
+        await Join(tablet, pc);
+        await Until(() => On(phone, tablet) is { Relayed: true } && On(tablet, phone) is { Relayed: true }, "through the PC", 20);
+        // Until both have tried in vain to do without it.
+        await Task.Delay(3000);
+
+        Off(pc);
+        await Until(() => On(phone, tablet) is null && On(tablet, phone) is null, "the PC is off");
+        Volatile.Write(ref blocked, false);
+        phone.Node.Hurry();
+        await Until(() => On(phone, tablet) is { Relayed: false } && On(tablet, phone) is { Relayed: false }, "directly", 30);
+    }
+
+    [Fact]
+    public async Task A_scanned_ticket_is_enough_where_no_announcement_gets_through()
+    {
+        var phone = Add("phone", loses: _ => true);
+        phone.Node.Enter(Room.Create("r"));
+        await phone.Node.InviteAsync();
+        var ticket = Ticket.Parse(phone.Node.Ticket!.ToString())! with { Host = IPAddress.Loopback };
+        var tablet = Add("tablet", loses: _ => true);
+        Assert.Equal(JoinResult.Joined, (await tablet.Node.JoinAsync(ticket)).Result);
+        await Until(() => Sees(phone, tablet) && Sees(tablet, phone), "connected");
+    }
+
+    [Fact]
+    public async Task An_address_that_another_device_has_now_does_not_disturb_the_connection_to_that_one()
+    {
+        var pc = Add("pc");
+        pc.Node.Enter(Room.Create("r"));
+        // The smaller id: what it dials takes the place of what was there.
+        var phone = Add("phone", pc, new Guid(1, 0, 0, new byte[8]));
+        await Join(phone, pc);
+        var tablet = Add("tablet", pc);
+        await Join(tablet, pc);
+        await Until(() => Sees(phone, tablet) && Sees(tablet, phone), "together");
+
+        // The PC is off, and the router has given its address to the tablet.
+        var membership = phone.Node.Membership!;
+        foreach (var d in new[] { pc, phone }) { d.Dispose(); devices.Remove(d); }
+        var again = Add("again", tablet, phone.Id, phone.Keys);
+        again.Node.Enter(membership, [new PeerAddress(pc.Id, "127.0.0.1", tablet.Node.UdpPort, tablet.Node.TcpPort)]);
+        await Until(() => Sees(again, tablet) && Sees(tablet, again), "together again");
+        await Task.Delay(3000);
+        Assert.Equal(1, again.Node.LinksMade);
+    }
+
+    [Fact]
     public async Task Both_sending_much_at_once_do_not_wait_for_each_other_forever()
     {
         // Every ping wants an answer in the middle of it.
@@ -143,6 +201,51 @@ public sealed partial class NodeTests
         await Task.Delay(1500);
         Assert.Equal(made, (a.Node.LinksMade, b.Node.LinksMade, c.Node.LinksMade));
         Assert.True(devices.All(d => d.Node.Members.Count == 2));
+    }
+
+    /// <summary>Both ends of one connection, over sockets that take little at once.</summary>
+    static async Task<(PeerLink A, PeerLink B)> Narrow()
+    {
+        using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveBufferSize = 8192 };
+        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        listener.Listen(1);
+        var dialed = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { SendBufferSize = 8192 };
+        await dialed.ConnectAsync(listener.LocalEndPoint!);
+        var taken = await listener.AcceptAsync();
+        var room = Room.Create("r");
+        Task<PeerLink> Open(Socket socket, bool dials)
+        {
+            var (secret, key) = Primitives.NewIdentity();
+            return PeerLink.OpenAsync(socket, [room], new HelloMessage(Guid.NewGuid(), Guid.NewGuid(), "x", "test", key, Relay: true), secret, dials, Options, default);
+        }
+        var (a, b) = (Open(dialed, true), Open(taken, false));
+        return (await a, await b);
+    }
+
+    [Fact]
+    public async Task Giving_up_on_a_carried_connection_leaves_the_one_that_carries_it_whole()
+    {
+        var (phone, pc) = await Narrow();
+        using (phone)
+        using (pc)
+        {
+            phone.Start();
+            // The PC does not read yet, so this gets stuck in the middle of a frame.
+            var carried = new RelayStream(phone, Guid.NewGuid(), 1, _ => { });
+            using var given = new CancellationTokenSource();
+            var sending = Task.Run(async () => { while (true) await carried.WriteAsync(new byte[60_000], given.Token); });
+            await Task.Delay(500);
+            Assert.False(sending.IsCompleted);
+            given.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending);
+
+            var got = new TaskCompletionSource<string>();
+            pc.ClipArrived += (_, c) => got.TrySetResult(c.Content.Text);
+            pc.Closed += l => got.TrySetResult("closed: " + l.Why);
+            pc.Start();
+            phone.Send(new Clip(new ClipStamp(1, Guid.NewGuid()), "x", ClipContent.FromText("still here"), DateTimeOffset.Now));
+            Assert.Equal("still here", await got.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
     }
 
     /// <summary>Passes bytes on in both directions, until it is told to swallow them.</summary>
