@@ -31,7 +31,7 @@ public sealed class Room
         DialKey = Derive("cliproom dial");
     }
 
-    byte[] Derive(string job) => HKDF.Expand(HashAlgorithmName.SHA256, Key, KeySize, Encoding.ASCII.GetBytes(job));
+    byte[] Derive(string job) => HKDF.DeriveKey(HashAlgorithmName.SHA384, Key, KeySize, info: Encoding.ASCII.GetBytes(job));
 
     public static Room Create(string name) => new(name, RandomNumberGenerator.GetBytes(KeySize));
 

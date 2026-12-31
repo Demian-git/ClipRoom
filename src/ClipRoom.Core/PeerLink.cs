@@ -105,12 +105,12 @@ sealed class PeerLink : IDisposable
         try
         {
             (channel, var room) = await SecureChannel.OpenMemberAsync(wire, rooms, dialed, ct);
-            var signed = me with { Signature = Primitives.Sign(secret, ToSign(channel, me.Device, dialed)) };
+            var signed = me with { Signature = DeviceIdentity.Sign(secret, me.PublicKey, ToSign(channel, me.Device, dialed)) };
             await channel.SendAsync(FrameType.Hello, JsonSerializer.SerializeToUtf8Bytes(signed, Json.Default.HelloMessage), ct);
             var (type, body) = await channel.ReceiveAsync(ct);
             var peer = type == FrameType.Hello ? JsonSerializer.Deserialize(body.Span, Json.Default.HelloMessage) : null;
             if (peer is not { PublicKey: { } key, Signature: { } signature }) throw new InvalidDataException("Expected a hello.");
-            if (!Primitives.Verify(key, ToSign(channel, peer.Device, !dialed), signature)) throw new InvalidDataException("Not the device it claims to be.");
+            if (!DeviceIdentity.Verify(key, ToSign(channel, peer.Device, !dialed), signature)) throw new InvalidDataException("Not the device it claims to be.");
             return new PeerLink(channel, room!, peer, dialed, ip, local, via, options);
         }
         catch
@@ -121,7 +121,7 @@ sealed class PeerLink : IDisposable
     }
 
     static byte[] ToSign(SecureChannel channel, Guid device, bool dialed) =>
-        [.. "cliproom device"u8, dialed ? (byte)1 : (byte)2, .. device.ToByteArray(bigEndian: true), .. channel.Transcript];
+        [.. "cliproom/3 device"u8, dialed ? (byte)1 : (byte)2, .. device.ToByteArray(bigEndian: true), .. channel.Transcript];
 
     public void Start()
     {

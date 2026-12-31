@@ -21,7 +21,7 @@ sealed record Wire(Stream Stream, Action Close)
 }
 
 /// <summary>
-/// One encrypted connection. Fresh P-256 keys are agreed per connection and mixed with a key both
+/// One encrypted connection. Fresh P-384 and ML-KEM-1024 keys are agreed per connection and mixed with a key both
 /// sides already have: the room key between members, or the stretched invite code for a newcomer.
 /// So recorded traffic stays closed even if that key leaks later. See docs/PROTOCOL.md.
 /// </summary>
@@ -29,9 +29,10 @@ sealed class SecureChannel : IDisposable
 {
     public const int MaxPlain = 64 * 1024;
     const int TagSize = 16;
-    const int ProofSize = 32;
-    const int PrologueSize = 4 + 1 + Primitives.PointSize + ProofSize;
-    static readonly byte[] Magic = "CLR2"u8.ToArray();
+    const int ProofSize = 48;
+    const int KemOffset = 5 + Primitives.PointSize;
+    internal const int PrologueSize = KemOffset + EphemeralKey.KemSize + ProofSize;
+    static readonly byte[] Magic = "CLR3"u8.ToArray();
     const byte MemberMode = 1, InviteMode = 2;
 
     readonly Wire wire;
@@ -46,7 +47,7 @@ sealed class SecureChannel : IDisposable
     /// <summary>Hash of both opening messages: different for every connection, the same at both ends.</summary>
     public byte[] Transcript { get; }
 
-    SecureChannel(Wire wire, byte[] sendKey, byte[] receiveKey, byte[] transcript)
+    SecureChannel(Wire wire, ReadOnlySpan<byte> sendKey, ReadOnlySpan<byte> receiveKey, byte[] transcript)
     {
         Transcript = transcript;
         this.wire = wire;
@@ -77,6 +78,7 @@ sealed class SecureChannel : IDisposable
             if (got == 0) throw new EndOfStreamException();
             await Task.Delay(20, ct);
         }
+        if (!head.AsSpan(0, 4).SequenceEqual(Magic)) throw new InvalidDataException("Not this protocol.");
         return head[4] == InviteMode;
     }
 
@@ -91,38 +93,50 @@ sealed class SecureChannel : IDisposable
 
         var other = new byte[PrologueSize];
         Room? room = null;
-        if (dialed)
+        var secret = new byte[48 + 32];
+        try
         {
-            room = mode == MemberMode ? rooms[0] : null;
-            Prove(room?.DialKey, hello, []);
-            await stream.WriteAsync(hello, ct);
-            await stream.ReadExactlyAsync(other, ct);
-            CheckHead(other, mode);
-            if (room is not null && !Proves(room.DialKey, other, hello)) throw new WrongKeyException();
-        }
-        else
-        {
-            await stream.ReadExactlyAsync(other, ct);
-            CheckHead(other, mode);
-            if (mode == MemberMode) room = rooms.FirstOrDefault(r => Proves(r.DialKey, other, [])) ?? throw new WrongKeyException();
-            Prove(room?.DialKey, hello, other);
-            await stream.WriteAsync(hello, ct);
-        }
+            if (dialed)
+            {
+                mine.Offer(hello.AsSpan(KemOffset, EphemeralKey.KemSize));
+                room = mode == MemberMode ? rooms[0] : null;
+                Prove(room?.DialKey, hello, []);
+                await stream.WriteAsync(hello, ct);
+                await stream.ReadExactlyAsync(other, ct);
+                CheckHead(other, mode);
+                if (room is not null && !Proves(room.DialKey, other, hello)) throw new WrongKeyException();
+                mine.Finish(other.AsSpan(KemOffset, EphemeralKey.KemSize), secret.AsSpan(48));
+            }
+            else
+            {
+                await stream.ReadExactlyAsync(other, ct);
+                CheckHead(other, mode);
+                if (mode == MemberMode) room = rooms.FirstOrDefault(r => Proves(r.DialKey, other, [])) ?? throw new WrongKeyException();
+                EphemeralKey.Answer(other.AsSpan(KemOffset, EphemeralKey.KemSize), hello.AsSpan(KemOffset, EphemeralKey.KemSize), secret.AsSpan(48));
+                Prove(room?.DialKey, hello, other);
+                await stream.WriteAsync(hello, ct);
+            }
 
-        var secret = mine.Agree(other.AsSpan(5, Primitives.PointSize));
-        var (first, second) = dialed ? (hello, other) : (other, hello);
-        byte[] transcript = SHA256.HashData([.. first, .. second]);
-        var keys = HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, 64, room?.Key ?? inviteKey!, transcript);
-        CryptographicOperations.ZeroMemory(secret);
-        var (dialKey, acceptKey) = (keys[..32], keys[32..]);
-        return (dialed
-            ? new SecureChannel(wire, dialKey, acceptKey, transcript)
-            : new SecureChannel(wire, acceptKey, dialKey, transcript), room);
+            var ecdh = mine.Agree(other.AsSpan(5, Primitives.PointSize));
+            if (ecdh.Length != 48) throw new CryptographicException("Invalid P-384 shared secret.");
+            ecdh.CopyTo(secret, 0);
+            CryptographicOperations.ZeroMemory(ecdh);
+            var (first, second) = dialed ? (hello, other) : (other, hello);
+            byte[] transcript = SHA384.HashData([.. first, .. second]);
+            var keys = HKDF.DeriveKey(HashAlgorithmName.SHA384, secret, 64, room?.Key ?? inviteKey!, transcript);
+            try
+            {
+                var send = dialed ? 0 : 32;
+                return (new SecureChannel(wire, keys.AsSpan(send, 32), keys.AsSpan(32 - send, 32), transcript), room);
+            }
+            finally { CryptographicOperations.ZeroMemory(keys); }
+        }
+        finally { CryptographicOperations.ZeroMemory(secret); }
     }
 
     /// <summary>The proof covers this side's message and, for the answer, the one it answers.</summary>
     static byte[] Proof(byte[] key, byte[] message, byte[] answered) =>
-        HMACSHA256.HashData(key, (byte[])[.. message.AsSpan(0, PrologueSize - ProofSize), .. answered]);
+        HMACSHA384.HashData(key, (byte[])[.. message.AsSpan(0, PrologueSize - ProofSize), .. answered]);
 
     static void Prove(byte[]? key, byte[] message, byte[] answered)
     {
@@ -160,6 +174,7 @@ sealed class SecureChannel : IDisposable
         text[0] = type;
         body.CopyTo(text[1..]);
         Span<byte> nonce = stackalloc byte[12];
+        nonce[..4].Clear();
         BinaryPrimitives.WriteUInt64BigEndian(nonce[4..], sent++);
         sendKey.Encrypt(nonce, text, text, sendFrame.AsSpan(4 + size, TagSize), header);
         return 4 + size + TagSize;
@@ -180,6 +195,7 @@ sealed class SecureChannel : IDisposable
     void Open(byte[] header, int size)
     {
         Span<byte> nonce = stackalloc byte[12];
+        nonce[..4].Clear();
         BinaryPrimitives.WriteUInt64BigEndian(nonce[4..], received);
         try
         {

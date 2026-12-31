@@ -12,6 +12,7 @@ public sealed record SavedState
     /// <summary>The key pair that other members recognise this device by.</summary>
     public byte[]? Secret { get; init; }
     public byte[]? PublicKey { get; init; }
+    public byte[]? Upgrade { get; init; }
     public Room? Room { get; init; }
     public KnownDevice[] Known { get; init; } = [];
     public KnownDevice[] Removed { get; init; } = [];

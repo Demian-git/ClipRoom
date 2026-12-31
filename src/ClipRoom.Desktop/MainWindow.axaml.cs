@@ -325,6 +325,7 @@ public partial class MainWindow : Window
         var paused = session.Paused;
         RoomTitle.Text = room.Name;
         var (color, text) = paused ? ("Warning", "공유 일시정지")
+            : members.Count == 0 && session.Node.OtherVersionNearby ? ("Warning", "다른 버전 감지 · 모든 기기를 업데이트하세요")
             : members.Count == 0 ? ("Warning", "다른 기기를 기다리는 중")
             : ("Positive", $"기기 {members.Count + 1}대가 클립보드를 공유하는 중");
         Status.Background = Res<IBrush>(color + "Tint");

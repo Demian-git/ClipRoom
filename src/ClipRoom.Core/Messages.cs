@@ -22,7 +22,7 @@ static class FrameType
 /// <param name="Udp">Where it listens for announcements; 0 from versions that do not say, which all use the usual port.</param>
 /// <param name="Tcp">The same for connections.</param>
 /// <param name="Relay">It passes on what others send each other, and takes connections that come that way.</param>
-sealed record HelloMessage(Guid Device, Guid Session, string Name, string Platform, byte[] PublicKey, byte[]? Signature = null, bool Files = false, int Udp = 0, int Tcp = 0, bool Relay = false);
+sealed record HelloMessage(Guid Device, Guid Session, string Name, string Platform, byte[] PublicKey, byte[]? Signature = null, bool Files = false, int Udp = 0, int Tcp = 0, bool Relay = false, byte[]? Upgrade = null);
 
 /// <summary>Files follow, each as FileStart and FileData frames, then FileEnd.</summary>
 sealed record FileBeginMessage(Guid Id, string Name, int Count, long Size);
@@ -61,7 +61,7 @@ sealed record MoveMessage(string Name, byte[] Key, int Epoch, KnownDevice[] Memb
 /// </summary>
 sealed record Packet(string App, string Type, Guid Invite = default, string? Name = null, int Port = 0, bool Standing = false, string? Host = null, byte[]? Sealed = null)
 {
-    public const string AppId = "cliproom/2";
+    public const string AppId = "cliproom/3";
 
     public static Packet Seal(Room room, MemberBeacon beacon)
     {

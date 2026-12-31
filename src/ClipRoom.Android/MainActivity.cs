@@ -663,7 +663,9 @@ public class MainActivity : Activity
         var paused = session.Paused;
         roomTitle.Text = room.Name;
         var good = !paused && members.Count > 0;
-        statusText.Text = "●  " + (paused ? "공유 일시정지" : members.Count == 0 ? "다른 기기를 기다리는 중" : $"기기 {members.Count + 1}대가 클립보드를 공유하는 중");
+        statusText.Text = "●  " + (paused ? "공유 일시정지"
+            : members.Count == 0 && session.Node.OtherVersionNearby ? "다른 버전 감지 · 모든 기기를 업데이트하세요"
+            : members.Count == 0 ? "다른 기기를 기다리는 중" : $"기기 {members.Count + 1}대가 클립보드를 공유하는 중");
         statusText.SetTextColor(ui.C(good ? Resource.Color.positive : Resource.Color.warning));
         status.Background = ui.Box(good ? Resource.Color.positive_tint : Resource.Color.warning_tint, 4);
         RefreshInvite();

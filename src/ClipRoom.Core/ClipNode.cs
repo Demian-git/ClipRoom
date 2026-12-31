@@ -12,6 +12,7 @@ public sealed record NodeOptions
     /// <summary>From <see cref="Primitives.NewIdentity"/>; made anew when null.</summary>
     public byte[]? Secret { get; init; }
     public byte[]? PublicKey { get; init; }
+    public byte[]? Upgrade { get; init; }
     public const int DefaultUdpPort = 47810;
     public int UdpPort { get; init; } = DefaultUdpPort;
     public const int DefaultTcpPort = 47811;
@@ -315,7 +316,7 @@ public sealed class ClipNode : IDisposable
         {
             if (membership?.Find(device) is not { } target) return;
             membership = membership.Without(target);
-            move = membership.Describe(new KnownDevice(options.DeviceId, name, options.Platform, publicKey));
+            move = membership.Describe(Me());
             open = Detach();
         }
         var body = JsonSerializer.SerializeToUtf8Bytes(move, Json.Default.MoveMessage);
@@ -352,7 +353,7 @@ public sealed class ClipNode : IDisposable
         List<PeerLink> open;
         lock (gate)
         {
-            if (!IsCurrent(link) || membership!.MoveTo(move, new KnownDevice(options.DeviceId, name, options.Platform, publicKey)) is not { } next) return;
+            if (!IsCurrent(link) || membership!.MoveTo(move, Me()) is not { } next) return;
             membership = next;
             open = Detach();
         }
@@ -1128,7 +1129,7 @@ public sealed class ClipNode : IDisposable
 
     // ---- Connections ----
 
-    HelloMessage Me() => new(options.DeviceId, session, name, options.Platform, publicKey, Files: true, Udp: UdpPort, Tcp: tcpPort, Relay: !options.NoRelay);
+    HelloMessage Me() => new(options.DeviceId, session, name, options.Platform, publicKey, Files: true, Udp: UdpPort, Tcp: tcpPort, Relay: !options.NoRelay, Upgrade: options.Upgrade);
 
     /// <summary>
     /// Both sides may dial, since either may be behind a firewall. The smaller id goes first and the
@@ -1243,7 +1244,7 @@ public sealed class ClipNode : IDisposable
             else if (membership.Known.Any(k => k.Is(link.Peer)))
             {
                 type = FrameType.Move;
-                body = JsonSerializer.SerializeToUtf8Bytes(membership.Describe(new KnownDevice(options.DeviceId, name, options.Platform, publicKey)), Json.Default.MoveMessage);
+                body = JsonSerializer.SerializeToUtf8Bytes(membership.Describe(Me()), Json.Default.MoveMessage);
             }
             else type = membership.Removed.Any(k => k.Is(link.Peer)) ? FrameType.Removed : (byte)0;
         }

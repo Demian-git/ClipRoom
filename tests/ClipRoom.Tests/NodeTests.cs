@@ -343,7 +343,7 @@ public sealed partial class NodeTests : IDisposable
         // UDP: no invite is open, so a query gets no answer, and member talk is unreadable.
         using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         a.Node.SetAddress((IPEndPoint)udp.Client.LocalEndPoint!);
-        await udp.SendAsync("{\"app\":\"cliproom/2\",\"type\":\"query\"}"u8.ToArray(), a.Address);
+        await udp.SendAsync("{\"app\":\"cliproom/3\",\"type\":\"query\"}"u8.ToArray(), a.Address);
         var packets = new List<string>();
         for (var i = 0; i < 5; i++) packets.Add(Encoding.UTF8.GetString((await udp.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5))).Buffer));
         Assert.All(packets, p => Assert.Contains("\"type\":\"room\"", p));
@@ -356,8 +356,8 @@ public sealed partial class NodeTests : IDisposable
         {
             using var tcp = new TcpClient();
             await tcp.ConnectAsync(IPAddress.Loopback, a.Node.TcpPort);
-            var hello = RandomNumberGenerator.GetBytes(102);
-            "CLR2"u8.CopyTo(hello);
+            var hello = RandomNumberGenerator.GetBytes(SecureChannel.PrologueSize);
+            "CLR3"u8.CopyTo(hello);
             hello[4] = mode;
             using var key = new EphemeralKey();
             key.WritePublic(hello.AsSpan(5));
@@ -528,7 +528,7 @@ public sealed partial class NodeTests : IDisposable
         var room = Room.Create("r");
         a.Node.Enter(room);
         using (var udp = new UdpClient())
-            foreach (var junk in new[] { "", "{", "null", "[]", "{\"app\":\"cliproom/2\"}", "{\"app\":\"cliproom/2\",\"type\":\"invite\",\"invite\":\"x\"}", "{\"app\":\"cliproom/2\",\"type\":\"room\",\"sealed\":\"AAAA\"}" })
+            foreach (var junk in new[] { "", "{", "null", "[]", "{\"app\":\"cliproom/3\"}", "{\"app\":\"cliproom/3\",\"type\":\"invite\",\"invite\":\"x\"}", "{\"app\":\"cliproom/3\",\"type\":\"room\",\"sealed\":\"AAAA\"}" })
                 await udp.SendAsync(Encoding.UTF8.GetBytes(junk), a.Address);
         var b = Add("B", a);
         await Join(b, a);
@@ -611,7 +611,7 @@ public sealed partial class NodeTests : IDisposable
                 if (n == 0)
                 {
                     // Both hellos pass, then it breaks while the newcomer waits to hear about its code.
-                    var hello = new byte[102];
+                    var hello = new byte[SecureChannel.PrologueSize];
                     foreach (var (from, to) in new[] { (near, far), (far, near) })
                     {
                         await from.GetStream().ReadExactlyAsync(hello);

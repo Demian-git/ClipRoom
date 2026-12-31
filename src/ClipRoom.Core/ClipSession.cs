@@ -16,12 +16,14 @@ public sealed class ClipSession : IDisposable
     {
         store = new StateStore(statePath);
         state = store.Load();
-        if (state.Secret is null || state.PublicKey is null)
+        if (state.Secret is null || state.PublicKey is null || state.PublicKey.Length == DeviceIdentity.LegacyPublicSize)
         {
             var (secret, publicKey) = Primitives.NewIdentity();
-            store.Save(state = state with { Secret = secret, PublicKey = publicKey });
+            var proof = state.Secret is { } old && state.PublicKey is { Length: DeviceIdentity.LegacyPublicSize }
+                ? DeviceIdentity.Upgrade(old, state.DeviceId, publicKey) : null;
+            store.Save(state = state with { Secret = secret, PublicKey = publicKey, Upgrade = proof });
         }
-        var options = new NodeOptions { DeviceId = state.DeviceId, DeviceName = state.DeviceName ?? defaultName, Platform = platform, Secret = state.Secret, PublicKey = state.PublicKey,
+        var options = new NodeOptions { DeviceId = state.DeviceId, DeviceName = state.DeviceName ?? defaultName, Platform = platform, Secret = state.Secret, PublicKey = state.PublicKey, Upgrade = state.Upgrade,
             Log = new ConnectionLog(Path.ChangeExtension(statePath, ".log")) };
         Node = new ClipNode(adjust?.Invoke(options) ?? options);
         Node.Changed += () => Changed?.Invoke();
