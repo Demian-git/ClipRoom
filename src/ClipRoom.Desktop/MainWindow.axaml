@@ -133,6 +133,11 @@
         <!-- Settings -->
         <StackPanel x:Name="Settings" Spacing="24" IsVisible="False">
           <StackPanel Spacing="8">
+            <TextBlock Classes="label" Text="사용자 계정" />
+            <Button x:Name="MakeSshKey" Content="SSH 키 만들기" HorizontalAlignment="Stretch" />
+            <TextBlock Classes="small wrap" Text="이 계정의 .ssh 폴더에 비밀키와 공개키를 저장합니다." />
+          </StackPanel>
+          <StackPanel Spacing="8">
             <TextBlock Classes="label" Text="이 기기 이름" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
               <TextBox x:Name="DeviceName" MaxLength="30" AutomationProperties.Name="이 기기 이름" />

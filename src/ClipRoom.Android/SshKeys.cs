@@ -76,7 +76,7 @@ public class SshKeyActivity : Activity
 
     void BuildForm()
     {
-        kinds = ui.Line(8);
+        kinds = ui.Stack(8);
         kindNote = ui.Small("");
 
         comment = ui.Input("예: my-phone", "이름표");
@@ -150,7 +150,7 @@ public class SshKeyActivity : Activity
         fingerprint.Typeface = Typeface.Monospace;
         fingerprint.SetTextIsSelectable(true);
         var publicCard = ui.Card(ui.Stack(12,
-            ui.Stack(4, ui.Text("공개키", 17, bold: true), ui.Small("접속할 서버나 GitHub에 등록하는 키입니다. 남에게 보여도 됩니다.")),
+            ui.Stack(4, ui.Text("공개키", 17, bold: true), ui.Small("이 키 형식을 지원하는 서버에 등록하세요. 남에게 보여도 됩니다.")),
             publicText,
             ui.Button("공개키 복사", Ui.Kind.Primary, Copy, Resource.Drawable.ic_copy),
             sendToRoom,
@@ -207,15 +207,15 @@ public class SshKeyActivity : Activity
         if (key is null)
         {
             kinds.RemoveAllViews();
-            foreach (var kind in new[] { SshKeyType.Ed25519, SshKeyType.Rsa })
+            Button Choice(SshKeyType kind)
             {
-                var button = Ui.Grow(ui.Button(SshKey.LabelOf(kind), kind == type ? Ui.Kind.Primary : Ui.Kind.Outline, () => { type = kind; Draw(); }));
+                var button = ui.Button(SshKey.LabelOf(kind), kind == type ? Ui.Kind.Primary : Ui.Kind.Outline, () => { type = kind; Draw(); });
                 button.Enabled = !generating;
-                kinds.AddView(button);
+                return button;
             }
-            kindNote.Text = type == SshKeyType.Ed25519
-                ? "짧고 빠릅니다. 요즘 서버와 GitHub에서 모두 쓸 수 있습니다."
-                : "Ed25519를 모르는 오래된 서버용입니다. 만드는 데 몇 초 걸립니다.";
+            kinds.AddView(ui.Line(8, Ui.Grow(Choice(SshKeyType.Ed25519)), Ui.Grow(Choice(SshKeyType.Rsa))));
+            kinds.AddView(Choice(SshKeyType.MlDsa87P384), new LinearLayout.LayoutParams(MatchParent, WrapContent));
+            kindNote.Text = SshKey.DescriptionOf(type);
             foreach (var box in new[] { comment, passphrase, confirmation }) box.Enabled = !generating;
             make.Enabled = !generating;
             make.Text = generating ? "만드는 중…" : "키 만들기";

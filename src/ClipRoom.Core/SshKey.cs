@@ -1,3 +1,4 @@
+using Org.BouncyCastle.Crypto.Parameters;
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Security.Cryptography;
@@ -6,7 +7,7 @@ using System.Text.RegularExpressions;
 
 namespace ClipRoom.Core;
 
-public enum SshKeyType { Ed25519, Rsa }
+public enum SshKeyType { Ed25519, Rsa, MlDsa87P384 }
 
 /// <summary>A new SSH key pair. <see cref="PrivateFile"/> is the private key file exactly as ssh-keygen writes it.</summary>
 public sealed class SshKey
@@ -18,10 +19,30 @@ public sealed class SshKey
     public required byte[] PrivateFile { get; init; }
     public required bool Encrypted { get; init; }
 
-    public string FileName => Type == SshKeyType.Rsa ? "id_rsa" : "id_ed25519";
+    public string FileName => Type switch
+    {
+        SshKeyType.Ed25519 => "id_ed25519",
+        SshKeyType.Rsa => "id_rsa",
+        SshKeyType.MlDsa87P384 => "id_mldsa87_p384",
+        _ => throw new ArgumentOutOfRangeException(nameof(Type))
+    };
     public string Label => LabelOf(Type);
 
-    public static string LabelOf(SshKeyType type) => type == SshKeyType.Rsa ? "RSA 4096" : "Ed25519";
+    public static string LabelOf(SshKeyType type) => type switch
+    {
+        SshKeyType.Ed25519 => "Ed25519",
+        SshKeyType.Rsa => "RSA 4096",
+        SshKeyType.MlDsa87P384 => "ML-DSA-87 + P-384",
+        _ => throw new ArgumentOutOfRangeException(nameof(type))
+    };
+
+    public static string DescriptionOf(SshKeyType type) => type switch
+    {
+        SshKeyType.Ed25519 => "짧고 빠릅니다. 요즘 서버와 GitHub에서 모두 쓸 수 있습니다.",
+        SshKeyType.Rsa => "Ed25519를 모르는 오래된 서버용입니다. 만드는 데 몇 초 걸립니다.",
+        SshKeyType.MlDsa87P384 => "양자내성 서명과 ECDSA를 결합합니다. SSH 클라이언트와 서버 모두 ssh-mldsa87-p384를 지원해야 합니다.",
+        _ => throw new ArgumentOutOfRangeException(nameof(type))
+    };
 
     /// <summary>Overwrites the private key in memory.</summary>
     public void Forget() => CryptographicOperations.ZeroMemory(PrivateFile);
@@ -33,24 +54,55 @@ public sealed class SshKey
     public static SshKey Generate(SshKeyType type, string comment, string passphrase)
     {
         comment = Regex.Replace(comment, @"[\s\p{Cc}]+", " ").Trim();
+        var name = type switch
+        {
+            SshKeyType.Ed25519 => "ssh-ed25519",
+            SshKeyType.Rsa => "ssh-rsa",
+            SshKeyType.MlDsa87P384 => "ssh-mldsa87-p384",
+            _ => throw new ArgumentOutOfRangeException(nameof(type))
+        };
         byte[] publicBlob, privateFields;
         if (type == SshKeyType.Ed25519)
         {
             var seed = RandomNumberGenerator.GetBytes(32);
             var point = Ed25519.PublicKey(seed);
-            publicBlob = Ssh(w => { w.String("ssh-ed25519"); w.String(point); });
-            privateFields = Ssh(w => { w.String("ssh-ed25519"); w.String(point); w.String([.. seed, .. point]); });
+            publicBlob = Ssh(w => { w.String(name); w.String(point); });
+            privateFields = Ssh(w => { w.String(name); w.String(point); w.String([.. seed, .. point]); });
             CryptographicOperations.ZeroMemory(seed);
+        }
+        else if (type == SshKeyType.MlDsa87P384)
+        {
+            // OpenSSH ssh-mldsa-ecdsa.c: each composite field starts with raw ML-DSA
+            // bytes, followed by an SSH string (EC point) or mpint (EC scalar).
+            using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+            var seed = RandomNumberGenerator.GetBytes(32);
+            ECParameters p = default;
+            byte[]? secret = null;
+            try
+            {
+                p = ec.ExportParameters(true);
+                var ml = MLDsaPrivateKeyParameters.FromSeed(MLDsaParameters.ml_dsa_87, seed);
+                var combined = Ssh(w => { w.Raw(ml.GetPublicKeyEncoded()); w.String([4, .. p.Q.X!, .. p.Q.Y!]); });
+                publicBlob = Ssh(w => { w.String(name); w.String(combined); });
+                secret = Ssh(w => { w.Raw(seed); w.Mpint(p.D!); });
+                privateFields = Ssh(w => { w.Raw(publicBlob); w.String(secret); });
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(seed);
+                CryptographicOperations.ZeroMemory(p.D);
+                CryptographicOperations.ZeroMemory(secret);
+            }
         }
         else
         {
             using var rsa = RSA.Create(4096);
             var p = rsa.ExportParameters(true);
-            publicBlob = Ssh(w => { w.String("ssh-rsa"); w.Mpint(p.Exponent!); w.Mpint(p.Modulus!); });
+            publicBlob = Ssh(w => { w.String(name); w.Mpint(p.Exponent!); w.Mpint(p.Modulus!); });
             // OpenSSH's iqmp is q⁻¹ mod p, which is what .NET calls InverseQ.
             privateFields = Ssh(w =>
             {
-                w.String("ssh-rsa");
+                w.String(name);
                 w.Mpint(p.Modulus!); w.Mpint(p.Exponent!); w.Mpint(p.D!);
                 w.Mpint(p.InverseQ!); w.Mpint(p.P!); w.Mpint(p.Q!);
             });
@@ -103,7 +155,6 @@ public sealed class SshKey
         for (var at = 0; at < body.Length; at += 70) file.Append(body.AsSpan(at, Math.Min(70, body.Length - at))).Append('\n');
         file.Append("-----END OPENSSH PRIVATE KEY-----\n");
 
-        var name = type == SshKeyType.Rsa ? "ssh-rsa" : "ssh-ed25519";
         return new SshKey
         {
             Type = type,

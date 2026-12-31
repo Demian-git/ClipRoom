@@ -56,6 +56,49 @@ public sealed class SshKeyTests : IDisposable
         Assert.True(verified.Code == 0, verified.Output);
     }
 
+    [Fact]
+    public void AccountKeysKeepExistingFilesAndRestrictPrivateKey()
+    {
+        var key = SshKey.Generate(SshKeyType.MlDsa87P384, "pc", "passphrase");
+        var path = Path.Combine(folder, key.FileName);
+        File.WriteAllText(path, "existing private");
+        File.WriteAllText(path + "_2.pub", "existing public");
+        var saved = Desktop.AccountKeys.Save(folder, key);
+        Assert.Equal(path + "_3", saved);
+        Assert.Equal("existing private", File.ReadAllText(path));
+        Assert.Equal("existing public", File.ReadAllText(path + "_2.pub"));
+        Assert.Equal(key.PrivateFile, File.ReadAllBytes(saved));
+        Assert.Equal(key.PublicLine + "\n", File.ReadAllText(saved + ".pub"));
+        if (OperatingSystem.IsWindows())
+            Assert.True(new FileInfo(saved).GetAccessControl().AreAccessRulesProtected);
+        else
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(saved));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("내 암호 🔑")]
+    public void CompositeKey(string passphrase)
+    {
+        var type = SshKeyType.MlDsa87P384;
+        var key = SshKey.Generate(type, "내 PC", passphrase);
+        Assert.Equal("id_mldsa87_p384", key.FileName);
+        Assert.StartsWith("ssh-mldsa87-p384 ", key.PublicLine);
+        Assert.EndsWith(" 내 PC", key.PublicLine);
+        var blob = Convert.FromBase64String(key.PublicLine.Split(' ')[1]);
+        Assert.Equal(4 + "ssh-mldsa87-p384".Length + 4 + 2592 + 4 + 97, blob.Length);
+        Assert.Equal(4, blob[^97]); // uncompressed P-384
+        Assert.Equal(passphrase.Length > 0, key.Encrypted);
+        key.Forget();
+        Assert.All(key.PrivateFile, b => Assert.Equal(0, b));
+
+        // Older ssh-keygen versions do not know composite keys.
+        var probe = Run(null, "-q", "-t", "mldsa87-p384", "-N", "", "-f", Path.Combine(folder, "probe"));
+        if (probe.Output.Contains("unknown key type", StringComparison.OrdinalIgnoreCase)) return;
+        Assert.True(probe.Code == 0, probe.Output);
+        Verify(type, "내 PC", passphrase);
+    }
+
     [Fact] public void Ed25519() => Verify(SshKeyType.Ed25519, "galaxy-s24", "");
     [Fact] public void Ed25519WithPassphrase() => Verify(SshKeyType.Ed25519, "galaxy-s24", "correct horse");
     [Fact] public void Ed25519WithoutComment() => Verify(SshKeyType.Ed25519, "", "");
