@@ -75,6 +75,39 @@ public sealed class SshKeyTests : IDisposable
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(saved));
     }
 
+    [Fact]
+    public void AKeyIsReadFromItsPublicFileOnly()
+    {
+        var key = SshKey.Generate(SshKeyType.Ed25519, "내 PC", "");
+        var secret = System.Text.Encoding.ASCII.GetString(key.PrivateFile);
+        string Put(string name, string text) { var path = Path.Combine(folder, name); File.WriteAllText(path, text); return path; }
+        var home = Put("home", "not read");
+        // No .pub yet.
+        Assert.Equal(new(home, null, null, null, null), Desktop.AccountKeys.Read(home));
+        var pub = Put("home.pub", key.PublicLine + "\r\n");
+        var read = new Desktop.AccountKey(home, key.PublicLine, "Ed25519", "내 PC", key.Fingerprint);
+        Assert.Equal("home", read.Name);
+        Assert.Equal(read, Desktop.AccountKeys.Read(home));
+        Assert.Equal(read, Desktop.AccountKeys.Read(pub));
+        // Never what is no public key, above all not a private one under a wrong name.
+        foreach (var wrong in new[] { secret, "", "ssh-rsa AAAA", key.PublicLine.Replace("ssh-ed25519 ", "ssh-rsa "), key.PublicLine + "\n" + secret })
+            Assert.Null(Desktop.AccountKeys.Read(Put("wrong.pub", wrong)).PublicLine);
+        foreach (var type in new[] { SshKeyType.Rsa, SshKeyType.MlDsa87P384 })
+        {
+            var other = SshKey.Generate(type, "", "");
+            Assert.Equal((other.PublicLine, other.Fingerprint), Desktop.AccountKeys.Read(Put("other.pub", other.PublicLine)) is var r ? (r.PublicLine, r.Fingerprint) : default);
+        }
+    }
+
+    [Fact]
+    public void RegisteredKeysSurviveARestart()
+    {
+        var store = new StateStore(Path.Combine(folder, "state.json"));
+        Assert.Empty(store.Load().SshKeys);
+        store.Save(store.Load() with { SshKeys = ["/home/me/.ssh/home"] });
+        Assert.Equal(["/home/me/.ssh/home"], store.Load().SshKeys);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("내 암호 🔑")]

@@ -69,7 +69,15 @@ public partial class MainWindow : Window
         Pause.Click += (_, _) => session.SetPaused(!session.Paused);
         LeaveRoom.Click += (_, _) => session.Leave();
         OpenSettings.Click += (_, _) => ShowSettings(true);
-        MakeSshKey.Click += async (_, _) => await new SshKeyWindow(putOnClipboard).ShowDialog(this);
+        AddSshKey.Click += async (_, _) => await ChooseSshKeys();
+        MakeSshKey.Click += async (_, _) =>
+        {
+            var maker = new SshKeyWindow(putOnClipboard);
+            await maker.ShowDialog(this);
+            if (maker.Saved is { } path) RegisterSshKeys([path]);
+        };
+        // The files may have changed while another program was in front.
+        Activated += (_, _) => { if (inSettings) RefreshSshKeys(); };
         Back.Click += (_, _) => ShowSettings(false);
         SaveName.Click += (_, _) => { session.Rename(DeviceName.Text ?? ""); DeviceName.Text = session.Node.DeviceName; };
         Autostart.IsVisible = OperatingSystem.IsWindows();
@@ -124,8 +132,70 @@ public partial class MainWindow : Window
             FilesFolderText.Text = FilesFolder;
             ToolTip.SetTip(FilesFolderText, FilesFolder);
             ResetFilesFolder.IsVisible = session.FilesFolder is not null;
+            SshKeyError.IsVisible = false;
+            RefreshSshKeys();
         }
         Refresh();
+    }
+
+    async Task ChooseSshKeys()
+    {
+        string? folder = null;
+        try { folder = AccountKeys.Folder; } catch (IOException) { /* the dialog opens elsewhere */ }
+        var picked = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "등록할 SSH 키 (비밀키나 .pub 파일)", AllowMultiple = true,
+            SuggestedStartLocation = Directory.Exists(folder) ? await StorageProvider.TryGetFolderFromPathAsync(new Uri(folder)) : null,
+        });
+        if (picked.Count > 0) RegisterSshKeys(picked.Select(f => f.TryGetLocalPath()).OfType<string>());
+    }
+
+    void RegisterSshKeys(IEnumerable<string> paths)
+    {
+        var same = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var keys = paths.Select(AccountKeys.Read).ToList();
+        var unreadable = keys.Where(k => k.PublicLine is null).Select(k => k.Name + ".pub").Distinct().ToList();
+        var known = session.SshKeys;
+        var all = known.Concat(keys.Where(k => k.PublicLine is not null).Select(k => k.Path)).Distinct(same).ToList();
+        if (all.Count > known.Count) session.SetSshKeys(all);
+        SshKeyError.Text = $"등록하지 못했습니다. 키와 같은 폴더에 올바른 공개키 파일이 있어야 합니다: {string.Join(", ", unreadable)}";
+        SshKeyError.IsVisible = unreadable.Count > 0;
+        RefreshSshKeys();
+    }
+
+    void RefreshSshKeys()
+    {
+        SshKeys.Children.Clear();
+        foreach (var key in session.SshKeys.Select(AccountKeys.Read))
+        {
+            var remove = new Button { Classes = { "plain" }, Content = "빼기", VerticalAlignment = VerticalAlignment.Center };
+            ToolTip.SetTip(remove, "목록에서만 뺍니다. 키 파일은 그대로 있습니다.");
+            Avalonia.Automation.AutomationProperties.SetName(remove, $"{key.Name} 목록에서 빼기");
+            remove.Click += (_, _) => { session.SetSshKeys(session.SshKeys.Where(p => p != key.Path)); RefreshSshKeys(); };
+            var end = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { remove } };
+            if (key.PublicLine is { } line)
+            {
+                var copy = new Button { Content = "공개키 복사", MinWidth = 120, VerticalAlignment = VerticalAlignment.Center };
+                Avalonia.Automation.AutomationProperties.SetName(copy, $"{key.Name} 공개키 복사");
+                copy.Click += (_, _) =>
+                {
+                    putOnClipboard(ClipContent.FromText(line));
+                    copy.Content = "복사했습니다";
+                    DispatcherTimer.RunOnce(() => copy.Content = "공개키 복사", TimeSpan.FromSeconds(1.5));
+                };
+                end.Children.Add(copy);
+            }
+            var note = key.PublicLine is null ? "공개키 파일이 없습니다" : string.IsNullOrEmpty(key.Comment) ? key.Type! : $"{key.Type} · {key.Comment}";
+            var row = new Border
+            {
+                MinHeight = 56, Padding = new Thickness(16, 8, 8, 8), Background = Brushes.Transparent,
+                BorderBrush = Res<IBrush>("LineQuiet"), BorderThickness = new Thickness(0, SshKeys.Children.Count == 0 ? 0 : 1, 0, 0),
+                Child = RowBody(null, key.Name, note, end),
+            };
+            ToolTip.SetTip(row, key.Fingerprint is null ? key.Path : $"{key.Path}\n{key.Fingerprint}");
+            SshKeys.Children.Add(row);
+        }
+        SshKeysCard.IsVisible = SshKeys.Children.Count > 0;
     }
 
     async Task CreateRoom()
@@ -636,13 +706,15 @@ public partial class MainWindow : Window
         return row;
     }
 
-    static Grid RowBody(Control icon, string title, string? note, Control? end)
+    static Grid RowBody(Control? icon, string title, string? note, Control? end)
     {
         var words = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         words.Children.Add(new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 });
         if (note is not null) words.Children.Add(new TextBlock { Text = note, Classes = { "small" }, TextTrimming = TextTrimming.CharacterEllipsis });
-        var grid = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 12, Children = { icon, words } };
-        Grid.SetColumn(words, 1);
+        var grid = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 12, Children = { words } };
+        if (icon is not null) grid.Children.Insert(0, icon);
+        Grid.SetColumn(words, icon is null ? 0 : 1);
+        if (icon is null) Grid.SetColumnSpan(words, 2);
         if (end is not null) { Grid.SetColumn(end, 2); grid.Children.Add(end); }
         return grid;
     }

@@ -133,9 +133,14 @@
         <!-- Settings -->
         <StackPanel x:Name="Settings" Spacing="24" IsVisible="False">
           <StackPanel Spacing="8">
-            <TextBlock Classes="label" Text="사용자 계정" />
-            <Button x:Name="MakeSshKey" Content="SSH 키 만들기" HorizontalAlignment="Stretch" />
-            <TextBlock Classes="small wrap" Text="이 계정의 .ssh 폴더에 비밀키와 공개키를 저장합니다." />
+            <TextBlock Classes="label" Text="SSH 키" />
+            <Border x:Name="SshKeysCard" Classes="card"><StackPanel x:Name="SshKeys" /></Border>
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+              <Button x:Name="AddSshKey" Content="기존 키 등록" HorizontalAlignment="Stretch" />
+              <Button x:Name="MakeSshKey" Grid.Column="1" Content="새 키 만들기" HorizontalAlignment="Stretch" />
+            </Grid>
+            <TextBlock x:Name="SshKeyError" Classes="error" IsVisible="False" />
+            <TextBlock Classes="small wrap" Text="등록한 키의 공개키를 바로 복사합니다. 공개키 파일(.pub)만 읽고 비밀키는 열지 않습니다." />
           </StackPanel>
           <StackPanel Spacing="8">
             <TextBlock Classes="label" Text="이 기기 이름" />

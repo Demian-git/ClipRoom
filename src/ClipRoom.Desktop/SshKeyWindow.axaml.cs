@@ -8,6 +8,9 @@ public partial class SshKeyWindow : Window
     readonly SshKeyType[] types = Enum.GetValues<SshKeyType>();
     bool busy;
 
+    /// <summary>The private key file, once it is saved.</summary>
+    public string? Saved { get; private set; }
+
     public SshKeyWindow() : this(_ => { }) { }
 
     public SshKeyWindow(Action<ClipContent> copy)
@@ -58,6 +61,7 @@ public partial class SshKeyWindow : Window
                 try { return (AccountKeys.Save(AccountKeys.Folder, key), key.PublicLine, key.Fingerprint); }
                 finally { key.Forget(); }
             });
+            Saved = path;
             Heading.Text = "SSH 키를 저장했습니다";
             Summary.Text = $"{SshKey.LabelOf(type)} · {(secret.Length > 0 ? "암호 있음" : "암호 없음")}";
             PrivatePath.Text = path;

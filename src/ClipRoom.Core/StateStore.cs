@@ -28,6 +28,8 @@ public sealed record SavedState
     public string? FilesFolder { get; init; }
     /// <summary>A phone sends each screenshot it takes, as if copied.</summary>
     public bool SendScreenshots { get; init; }
+    /// <summary>Where the SSH keys listed on the PC lie, without ".pub". Only the places: the keys stay in their files.</summary>
+    public string[] SshKeys { get; init; } = [];
 }
 
 public sealed class StateStore(string path)

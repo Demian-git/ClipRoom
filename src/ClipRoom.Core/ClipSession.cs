@@ -148,6 +148,9 @@ public sealed class ClipSession : IDisposable
     public bool SendScreenshots { get { lock (gate) return state.SendScreenshots; } }
     public void SetSendScreenshots(bool on) => Update(s => s with { SendScreenshots = on });
 
+    public IReadOnlyList<string> SshKeys { get { lock (gate) return state.SshKeys; } }
+    public void SetSshKeys(IEnumerable<string> paths) => Update(s => s with { SshKeys = [.. paths] });
+
     /// <summary>False when the text is no address. Empty clears it.</summary>
     public bool SetAddress(string text)
     {
