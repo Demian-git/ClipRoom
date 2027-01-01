@@ -1,0 +1,19 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ClipRoom.Desktop.SshKeysWindow" Title="SSH 키" Icon="avares://ClipRoom/Assets/icon.ico"
+        Width="440" Height="640" MinWidth="360" MinHeight="400" WindowStartupLocation="CenterOwner">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="24" Spacing="16">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+        <TextBlock Classes="h2" Text="SSH 키" VerticalAlignment="Center" />
+        <Button x:Name="Add" Grid.Column="1" Classes="primary" Content="새 키" />
+      </Grid>
+      <TextBlock x:Name="Empty" Classes="small wrap" Text="아직 SSH 키가 없습니다. 접속할 서버마다 키를 하나씩 만들어 두면 서버별로 따로 바꾸거나 없앨 수 있습니다." />
+      <StackPanel x:Name="Keys" Spacing="12" />
+      <TextBlock x:Name="Problem" Classes="error" IsVisible="False" />
+      <StackPanel Spacing="4">
+        <TextBlock x:Name="Location" Classes="small wrap" />
+        <TextBlock Classes="small wrap" Text="이 폴더의 공개키와 config만 읽습니다. 비밀키 파일은 열지 않고 있는지만 확인합니다." />
+      </StackPanel>
+    </StackPanel>
+  </ScrollViewer>
+</Window>

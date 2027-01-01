@@ -14,6 +14,7 @@
   <ItemGroup>
     <Compile Include="../../src/ClipRoom.Desktop/PictureLook.cs" Link="PictureLook.cs" />
     <Compile Include="../../src/ClipRoom.Desktop/AccountKeys.cs" Link="AccountKeys.cs" />
+    <Compile Include="../../src/ClipRoom.Desktop/SshConfig.cs" Link="SshConfig.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/ClipRoom.Core/ClipRoom.Core.csproj" />

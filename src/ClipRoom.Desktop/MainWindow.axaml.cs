@@ -69,7 +69,7 @@ public partial class MainWindow : Window
         Pause.Click += (_, _) => session.SetPaused(!session.Paused);
         LeaveRoom.Click += (_, _) => session.Leave();
         OpenSettings.Click += (_, _) => ShowSettings(true);
-        MakeSshKey.Click += async (_, _) => await new SshKeyWindow(putOnClipboard).ShowDialog(this);
+        OpenSshKeys.Click += async (_, _) => await new SshKeysWindow(putOnClipboard, session.Node.DeviceName).ShowDialog(this);
         Back.Click += (_, _) => ShowSettings(false);
         SaveName.Click += (_, _) => { session.Rename(DeviceName.Text ?? ""); DeviceName.Text = session.Node.DeviceName; };
         Autostart.IsVisible = OperatingSystem.IsWindows();

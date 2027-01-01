@@ -1,10 +1,24 @@
 <Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="ClipRoom.Desktop.SshKeyWindow" Title="SSH 키 만들기" Icon="avares://ClipRoom/Assets/icon.ico"
-        Width="440" Height="600" MinWidth="360" MinHeight="400" WindowStartupLocation="CenterOwner">
+        Width="440" Height="720" MinWidth="360" MinHeight="400" WindowStartupLocation="CenterOwner">
   <ScrollViewer HorizontalScrollBarVisibility="Disabled">
     <StackPanel Margin="24" Spacing="16">
       <TextBlock x:Name="Heading" Classes="h2" Text="SSH 키 만들기" />
       <StackPanel x:Name="Form" Spacing="16">
+        <StackPanel Spacing="8">
+          <TextBlock Classes="label" Text="이름" />
+          <TextBox x:Name="KeyName" MaxLength="64" PlaceholderText="예: home" AutomationProperties.Name="이름" />
+          <TextBlock x:Name="NameNote" Classes="small wrap" />
+        </StackPanel>
+        <StackPanel Spacing="8">
+          <TextBlock Classes="label" Text="접속할 서버 (선택)" />
+          <Grid ColumnDefinitions="*,88" ColumnSpacing="8">
+            <TextBox x:Name="Address" MaxLength="255" PlaceholderText="주소 (예: 192.168.0.10)" AutomationProperties.Name="서버 주소" />
+            <TextBox x:Name="Port" Grid.Column="1" MaxLength="5" PlaceholderText="포트 22" AutomationProperties.Name="포트" />
+          </Grid>
+          <TextBox x:Name="User" MaxLength="64" PlaceholderText="서버 사용자 이름" AutomationProperties.Name="서버 사용자 이름" />
+          <TextBlock Classes="small wrap" Text="입력하면 .ssh/config에 추가해 이 서버에는 이 키만 씁니다. 이미 있는 내용은 그대로 둡니다." />
+        </StackPanel>
         <StackPanel Spacing="8">
           <TextBlock Classes="label" Text="종류" />
           <ComboBox x:Name="Kind" HorizontalAlignment="Stretch" AutomationProperties.Name="키 종류" />
@@ -12,7 +26,8 @@
         </StackPanel>
         <StackPanel Spacing="8">
           <TextBlock Classes="label" Text="이름표 (선택)" />
-          <TextBox x:Name="Comment" MaxLength="128" PlaceholderText="예: my-pc" AutomationProperties.Name="이름표" />
+          <TextBox x:Name="Comment" MaxLength="128" AutomationProperties.Name="이름표" />
+          <TextBlock Classes="small wrap" Text="공개키 끝에 붙어 서버에서 어느 키인지 알려 줍니다." />
         </StackPanel>
         <StackPanel Spacing="8">
           <TextBlock Classes="label" Text="비밀키 암호 (선택)" />
@@ -22,7 +37,6 @@
         <StackPanel Spacing="4">
           <TextBlock Classes="label" Text="저장 위치" />
           <TextBlock x:Name="Location" Classes="small wrap" />
-          <TextBlock Classes="small wrap" Text="같은 이름의 키가 있으면 새 파일 이름에 번호를 붙입니다." />
         </StackPanel>
         <Button x:Name="Generate" Classes="primary" HorizontalAlignment="Stretch" Content="키 만들고 저장" />
       </StackPanel>
@@ -38,6 +52,11 @@
           <SelectableTextBlock x:Name="PublicPath" TextWrapping="Wrap" />
           <TextBlock Classes="small wrap" Text="이 키 형식을 지원하는 서버의 ~/.ssh/authorized_keys에 공개키를 한 줄로 추가하세요." />
           <Button x:Name="CopyPublic" Classes="primary" HorizontalAlignment="Stretch" Content="공개키 복사" />
+        </StackPanel>
+        <StackPanel x:Name="Connect" Spacing="4" IsVisible="False">
+          <TextBlock Classes="label" Text="접속 명령" />
+          <SelectableTextBlock x:Name="Command" FontFamily="{StaticResource Mono}" TextWrapping="Wrap" />
+          <TextBlock Classes="small wrap" Text="서버에 공개키를 등록한 뒤 터미널에서 실행하세요." />
         </StackPanel>
         <StackPanel Spacing="4">
           <TextBlock Classes="label" Text="지문" />

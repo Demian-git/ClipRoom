@@ -19,12 +19,15 @@ public sealed class SshKey
     public required byte[] PrivateFile { get; init; }
     public required bool Encrypted { get; init; }
 
-    public string FileName => Type switch
+    public string FileName => FileNameOf(Type);
+
+    /// <summary>The name ssh-keygen gives a key of this type.</summary>
+    public static string FileNameOf(SshKeyType type) => type switch
     {
         SshKeyType.Ed25519 => "id_ed25519",
         SshKeyType.Rsa => "id_rsa",
         SshKeyType.MlDsa87P384 => "id_mldsa87_p384",
-        _ => throw new ArgumentOutOfRangeException(nameof(Type))
+        _ => throw new ArgumentOutOfRangeException(nameof(type))
     };
     public string Label => LabelOf(Type);
 
