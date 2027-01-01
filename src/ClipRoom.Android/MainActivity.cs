@@ -56,7 +56,9 @@ public class MainActivity : Activity
 
     EditText deviceName = null!;
     TextView localAddress = null!;
-    LinearLayout allSettings = null!, screenshotCard = null!, screenshotOffer = null!;
+    LinearLayout allSettings = null!, screenshotCard = null!, screenshotOffer = null!, sshKeys = null!;
+    TextView sshKeyError = null!;
+    IReadOnlyList<SavedSshKey> shownSshKeys = [];
 
     bool inSettings, joining, refreshing;
     Guid? selected;
@@ -288,6 +290,9 @@ public class MainActivity : Activity
         localAddress.SetTextIsSelectable(true);
         allSettings = ui.Card();
         screenshotCard = ui.Card();
+        sshKeys = ui.Card();
+        sshKeyError = ui.Text("", 13, Resource.Color.danger);
+        Ui.Show(sshKeyError, false);
         versionText = ui.Text(Updater.Current.ToString());
         checkUpdate = ui.Button("새 버전 확인", Ui.Kind.Outline, Check);
         settings = ui.Stack(24,
@@ -301,8 +306,11 @@ public class MainActivity : Activity
             ui.Stack(4, ui.Label("이 기기 주소"), localAddress, ui.Small("다른 기기에서 방이 안 보일 때 이 주소를 입력하세요.")),
             ui.Stack(8, ui.Label("백그라운드 공유"), allSettings),
             ui.Stack(8, ui.Label("스크린샷"), screenshotCard),
-            ui.Stack(8, ui.Label("도구"), ui.Card(ui.Row(ui.Icon(Resource.Drawable.ic_key), "SSH 키 만들기", "서버나 GitHub에 접속할 키를 이 휴대폰에서 만듭니다.",
-                click: () => StartActivity(new Intent(this, typeof(SshKeyActivity)))))),
+            ui.Stack(8, ui.Label("SSH 키"), sshKeys,
+                ui.Line(8, Ui.Grow(ui.Button("기존 키 등록", Ui.Kind.Outline, ChooseSshKeys)),
+                    Ui.Grow(ui.Button("새 키 만들기", Ui.Kind.Outline, () => StartActivity(new Intent(this, typeof(SshKeyActivity)))))),
+                sshKeyError,
+                ui.Small("등록한 키의 공개키를 바로 복사합니다. 공개키(.pub)나 비밀키 파일을 고르면 공개키만 앱에 저장합니다.")),
             ui.Stack(8, ui.Label("연결 기록"), ui.Small("기기가 끊기거나 서로 못 찾은 이유가 남습니다. 기기 이름과 집 안 주소만 있고, 복사한 내용이나 초대 코드는 없습니다."),
                 ui.Button("연결 기록 복사", Ui.Kind.Outline, () => { Hub.Put(ClipContent.FromText(session.Node.Log.ToString())); Hub.Say("복사했습니다"); })),
             ui.Stack(8, ui.Label("버전"), ui.Line(8, Ui.Grow(versionText), checkUpdate)),
@@ -319,8 +327,89 @@ public class MainActivity : Activity
         {
             deviceName.Text = session.Node.DeviceName;
             localAddress.Text = ClipNode.LocalAddress ?? "네트워크에 연결되지 않음";
+            Ui.Show(sshKeyError, false);
         }
         Refresh();
+    }
+
+    void ChooseSshKeys()
+    {
+        var pick = new Intent(Intent.ActionOpenDocument).AddCategory(Intent.CategoryOpenable).SetType("*/*").PutExtra(Intent.ExtraAllowMultiple, true);
+        try { StartActivityForResult(pick, PickSshKeys); }
+        catch (ActivityNotFoundException) { sshKeyError.Text = "파일을 고를 화면을 열 수 없습니다."; Ui.Show(sshKeyError, true); }
+    }
+
+    protected override void OnActivityResult(int request, Result outcome, Intent? data)
+    {
+        base.OnActivityResult(request, outcome, data);
+        if (request != PickSshKeys || outcome != Result.Ok || data is null) return;
+        var picked = new List<Android.Net.Uri>();
+        if (data.ClipData is { } many) for (var i = 0; i < many.ItemCount; i++) { if (many.GetItemAt(i)?.Uri is { } uri) picked.Add(uri); }
+        else if (data.Data is { } one) picked.Add(one);
+        var resolver = ApplicationContext!.ContentResolver!;
+        // A file may come from a slow place, such as a drive in the cloud.
+        Task.Run(() =>
+        {
+            var read = picked.Select(uri => (Name: SshKeyActivity.NameOf(resolver, uri), Key: ReadSshKey(resolver, uri))).ToList();
+            RunOnUiThread(() =>
+            {
+                var problems = new List<string>();
+                var added = 0;
+                foreach (var (file, key) in read)
+                {
+                    var name = file.EndsWith(".pub", StringComparison.OrdinalIgnoreCase) ? file[..^4] : file;
+                    if (key is null) problems.Add($"{file}: SSH 키가 아니거나 읽을 수 없는 형식입니다. .pub 파일을 골라 주세요.");
+                    else if (session.AddSshPublicKey(name, key)) added++;
+                    else problems.Add($"{file}: 이미 등록된 키입니다.");
+                }
+                if (IsDestroyed) return;
+                if (!inSettings) ShowSettings(true);
+                sshKeyError.Text = string.Join("\n", problems);
+                Ui.Show(sshKeyError, problems.Count > 0);
+                if (added > 0) Hub.Say("등록했습니다");
+                Refresh();
+            });
+        });
+    }
+
+    /// <summary>Only the public key leaves this method, also when the file is a private key.</summary>
+    static SshPublicKey? ReadSshKey(ContentResolver resolver, Android.Net.Uri uri)
+    {
+        var bytes = new byte[SshPublicKey.MaxFile + 1];
+        try
+        {
+            using var stream = resolver.OpenInputStream(uri);
+            if (stream is null) return null;
+            var length = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
+            if (length == bytes.Length) return null;
+            var text = System.Text.Encoding.UTF8.GetString(bytes, 0, length);
+            return SshPublicKey.Parse(text) ?? SshPublicKey.FromPrivateFile(text);
+        }
+        catch (Exception) { return null; /* gone, or the app that holds it refuses */ }
+        finally { Array.Clear(bytes); }
+    }
+
+    void RefreshSshKeys()
+    {
+        var now = session.SshPublicKeys;
+        Ui.Show(sshKeys, now.Count > 0);
+        // The buttons must not be swapped under the finger.
+        if (now.SequenceEqual(shownSshKeys)) return;
+        shownSshKeys = now;
+        sshKeys.RemoveAllViews();
+        foreach (var saved in now)
+        {
+            if (sshKeys.ChildCount > 0) sshKeys.AddView(ui.Rule());
+            var key = SshPublicKey.Parse(saved.Line);
+            var remove = ui.Text("빼기", 15, Resource.Color.muted);
+            remove.SetPadding(ui.Dp(8), ui.Dp(12), ui.Dp(8), ui.Dp(12));
+            remove.ContentDescription = $"{saved.Name} 목록에서 빼기";
+            remove.Click += (_, _) => session.RemoveSshPublicKey(saved);
+            var copy = ui.Button("복사", Ui.Kind.Outline, () => { Hub.Put(ClipContent.FromText(saved.Line)); Hub.Say("공개키를 복사했습니다"); });
+            copy.ContentDescription = $"{saved.Name} 공개키 복사";
+            var note = key is null ? "" : key.Comment.Length == 0 ? key.Type : $"{key.Type} · {key.Comment}";
+            sshKeys.AddView(ui.Row(ui.Icon(Resource.Drawable.ic_key), saved.Name, note, ui.Line(4, remove, copy)));
+        }
     }
 
 #pragma warning disable CS0672, CA1422 // the old back call still works everywhere
@@ -508,7 +597,7 @@ public class MainActivity : Activity
             () => Open(new Intent(Settings.ActionAppNotificationSettings).PutExtra(Settings.ExtraAppPackage, PackageName)!));
     }
 
-    const int AskPhotos = 2;
+    const int AskPhotos = 2, PickSshKeys = 3;
 
     void FillScreenshots(LinearLayout card)
     {
@@ -559,6 +648,7 @@ public class MainActivity : Activity
 
     void Refresh()
     {
+        if (inSettings) RefreshSshKeys();
         var room = session.Node.Room;
         Ui.Show(back, inSettings);
         Ui.Show(settings, inSettings);

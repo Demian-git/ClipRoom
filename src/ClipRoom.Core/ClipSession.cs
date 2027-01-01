@@ -151,6 +151,21 @@ public sealed class ClipSession : IDisposable
     public IReadOnlyList<string> SshKeys { get { lock (gate) return state.SshKeys; } }
     public void SetSshKeys(IEnumerable<string> paths) => Update(s => s with { SshKeys = [.. paths] });
 
+    public IReadOnlyList<SavedSshKey> SshPublicKeys { get { lock (gate) return state.SshPublicKeys; } }
+    public void RemoveSshPublicKey(SavedSshKey key) => Update(s => s with { SshPublicKeys = [.. s.SshPublicKeys.Where(k => k != key)] });
+
+    /// <summary>False when the key is in the list already, under any name.</summary>
+    public bool AddSshPublicKey(string name, SshPublicKey key)
+    {
+        var added = false;
+        Update(s =>
+        {
+            added = !s.SshPublicKeys.Any(k => SshPublicKey.Parse(k.Line)?.Fingerprint == key.Fingerprint);
+            return added ? s with { SshPublicKeys = [.. s.SshPublicKeys, new(name, key.Line)] } : s;
+        });
+        return added;
+    }
+
     /// <summary>False when the text is no address. Empty clears it.</summary>
     public bool SetAddress(string text)
     {

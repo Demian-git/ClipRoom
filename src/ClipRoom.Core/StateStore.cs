@@ -4,7 +4,12 @@ namespace ClipRoom.Core;
 
 public sealed record SavedInvite(Guid Id, string Code);
 
-/// <summary>What survives a restart. Clips are never written to disk.</summary>
+public sealed record SavedSshKey(string Name, string Line);
+
+/// <summary>
+/// What survives a restart. Clips are never written to disk.
+/// A value that the file of an older version does not have arrives as null, whatever it is set to here.
+/// </summary>
 public sealed record SavedState
 {
     public Guid DeviceId { get; init; } = Guid.NewGuid();
@@ -29,7 +34,9 @@ public sealed record SavedState
     /// <summary>A phone sends each screenshot it takes, as if copied.</summary>
     public bool SendScreenshots { get; init; }
     /// <summary>Where the SSH keys listed on the PC lie, without ".pub". Only the places: the keys stay in their files.</summary>
-    public string[] SshKeys { get; init; } = [];
+    public string[] SshKeys { get => field ?? []; init; }
+    /// <summary>The same list on a phone, where files move and are not always within reach: the public keys themselves.</summary>
+    public SavedSshKey[] SshPublicKeys { get => field ?? []; init; }
 }
 
 public sealed class StateStore(string path)

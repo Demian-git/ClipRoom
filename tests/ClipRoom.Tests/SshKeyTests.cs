@@ -108,6 +108,69 @@ public sealed class SshKeyTests : IDisposable
         Assert.Equal(["/home/me/.ssh/home"], store.Load().SshKeys);
     }
 
+    [Fact]
+    public void AStateFromAnOlderVersionHasNoKeysYet()
+    {
+        var path = Path.Combine(folder, "state.json");
+        new StateStore(path).Save(new SavedState { DeviceName = "pc" });
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        foreach (var name in json.Select(p => p.Key).Where(k => k.StartsWith("ssh", StringComparison.OrdinalIgnoreCase)).ToList()) json.Remove(name);
+        File.WriteAllText(path, json.ToJsonString());
+        var state = new StateStore(path).Load();
+        Assert.Equal("pc", state.DeviceName);
+        Assert.Empty(state.SshKeys);
+        Assert.Empty(state.SshPublicKeys);
+        using var session = Session(path);
+        Assert.Empty(session.SshKeys);
+    }
+
+    static ClipSession Session(string path) => new(path, "test", "test",
+        o => o with { UdpPort = 0, TcpPort = 0, Broadcast = false, Bind = System.Net.IPAddress.Loopback });
+
+    [Theory]
+    [InlineData(SshKeyType.Ed25519, "")]
+    [InlineData(SshKeyType.Ed25519, "secret")]
+    [InlineData(SshKeyType.Rsa, "secret")]
+    [InlineData(SshKeyType.MlDsa87P384, "secret")]
+    public void APrivateFileGivesItsPublicKeyAndNothingElse(SshKeyType type, string passphrase)
+    {
+        var key = SshKey.Generate(type, "", passphrase);
+        var file = System.Text.Encoding.ASCII.GetString(key.PrivateFile);
+        var read = SshPublicKey.FromPrivateFile(file);
+        Assert.Equal((key.PublicLine, key.Fingerprint), (read?.Line, read?.Fingerprint));
+        Assert.Equal(read, SshPublicKey.FromPrivateFile(file.Replace("\n", "\r\n")));
+        Assert.Null(SshPublicKey.Parse(file));
+        Assert.Null(SshPublicKey.FromPrivateFile(key.PublicLine));
+        Assert.Null(SshPublicKey.FromPrivateFile(file[..(file.Length / 2)]));
+        // Cut anywhere inside, it is refused or still the same key, never a crash.
+        var body = Convert.FromBase64String(string.Concat(file.Split('\n').Where(l => !l.StartsWith("---"))));
+        for (var n = 0; n < Math.Min(body.Length, 400); n++)
+        {
+            var cut = $"-----BEGIN OPENSSH PRIVATE KEY-----\n{Convert.ToBase64String(body[..n])}\n-----END OPENSSH PRIVATE KEY-----\n";
+            Assert.True(SshPublicKey.FromPrivateFile(cut) is not { } other || other == read);
+        }
+    }
+
+    [Fact]
+    public void APhoneKeepsEachPublicKeyOnce()
+    {
+        var path = Path.Combine(folder, "state.json");
+        var (one, two) = (SshKey.Generate(SshKeyType.Ed25519, "one", ""), SshKey.Generate(SshKeyType.Ed25519, "", ""));
+        using (var session = Session(path))
+        {
+            Assert.True(session.AddSshPublicKey("home", SshPublicKey.Parse(one.PublicLine)!));
+            Assert.True(session.AddSshPublicKey("git", SshPublicKey.Parse(two.PublicLine)!));
+            // The same key from its private file, without the comment.
+            Assert.False(session.AddSshPublicKey("again", SshPublicKey.FromPrivateFile(System.Text.Encoding.ASCII.GetString(one.PrivateFile))!));
+        }
+        using (var session = Session(path))
+        {
+            Assert.Equal([new("home", one.PublicLine), new("git", two.PublicLine)], session.SshPublicKeys);
+            session.RemoveSshPublicKey(new("home", one.PublicLine));
+            Assert.Equal("git", session.SshPublicKeys.Single().Name);
+        }
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("내 암호 🔑")]

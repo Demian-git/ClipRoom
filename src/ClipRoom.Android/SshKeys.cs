@@ -122,7 +122,7 @@ public class SshKeyActivity : Activity
         card.SetPadding(ui.Dp(16), ui.Dp(16), ui.Dp(16), ui.Dp(16));
 
         form = ui.Stack(24,
-            ui.Stack(8, ui.H2("SSH 키 만들기"), ui.Text("키는 이 휴대폰 안에서만 만들어지고 앱에 남지 않습니다.", 15, Resource.Color.muted)),
+            ui.Stack(8, ui.H2("SSH 키 만들기"), ui.Text("키는 이 휴대폰 안에서만 만들어지고, 앱에는 공개키만 남습니다.", 15, Resource.Color.muted)),
             card,
             ui.Stack(8, make, formError));
     }
@@ -329,7 +329,11 @@ public class SshKeyActivity : Activity
                 if (IsDestroyed) return;
                 if (key is null) { formError.Text = text; Draw(); return; }
                 Tell(request == SavePrivate ? privateFeedback : publicFeedback, text, ok);
-                if (ok && request == SavePrivate) privateSaved = true;
+                if (ok && request == SavePrivate)
+                {
+                    privateSaved = true;
+                    if (SshPublicKey.Parse(key.PublicLine) is { } made) Hub.Session.AddSshPublicKey(NameOf(resolver, uri), made);
+                }
                 Draw();
             });
         });
@@ -352,7 +356,7 @@ public class SshKeyActivity : Activity
         }
     }
 
-    static string NameOf(ContentResolver resolver, Uri uri)
+    internal static string NameOf(ContentResolver resolver, Uri uri)
     {
         try
         {
